@@ -1,0 +1,3 @@
+| !Boot for !SolveSpace: the Filer runs this when it first sees the application
+If "<SolveSpace$Dir>"="" Then Set SolveSpace$Dir <Obey$Dir>
+IconSprites <Obey$Dir>.!Sprites

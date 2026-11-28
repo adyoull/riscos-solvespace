@@ -1,0 +1,49 @@
+#!/bin/sh
+# Builds SolveSpace for RISC OS with riscos-crossdev.
+#
+#   . $RCD_DIR/env.sh         (sets RCD_DIR, RISCOS_TOOLCHAIN, RISCOS_DEVKIT)
+#   ./build.sh [VERSION]      -> dist/SolveSpace-VERSION.zip
+#
+# Needs: git, cmake, ninja, python3, and Eigen 3 headers (EIGEN_DIR, default
+# /usr/include/eigen3: Ubuntu's libeigen3-dev; SolveSpace's own copy is a
+# submodule on gitlab.com, which some build machines can't reach).
+# WORK (default ./work) holds the SolveSpace checkout and the build.
+set -e
+HERE=$(cd "$(dirname "$0")" && pwd)
+: "${RCD_DIR:?}" "${RISCOS_TOOLCHAIN:?}" "${RISCOS_DEVKIT:?}"
+V=${1:-$(cat "$HERE/VERSION")}
+WORK=${WORK:-$HERE/work}
+EIGEN_DIR=${EIGEN_DIR:-/usr/include/eigen3}
+. "$HERE/UPSTREAM"
+S=$WORK/solvespace
+
+fetch() {   # directory url commit
+    if [ ! -d "$1/.git" ]; then
+        rm -rf "$1"; mkdir -p "$1"; git -C "$1" init -q; git -C "$1" remote add origin "$2"
+    fi
+    if [ "$(git -C "$1" rev-parse -q --verify HEAD 2>/dev/null)" != "$3" ]; then
+        git -C "$1" fetch -q --depth 1 origin "$3"
+        git -C "$1" checkout -q -f FETCH_HEAD
+    fi
+}
+
+if [ ! -f "$S/.riscos-patched" ]; then
+    fetch "$S" https://github.com/solvespace/solvespace.git "$SOLVESPACE_COMMIT"
+    fetch "$S/extlib/libdxfrw" https://github.com/solvespace/libdxfrw.git "$LIBDXFRW_COMMIT"
+    fetch "$S/extlib/libpng" https://github.com/glennrp/libpng "$LIBPNG_COMMIT"
+    fetch "$S/extlib/freetype" https://github.com/freetype/freetype.git "$FREETYPE_COMMIT"
+    git -C "$S" apply "$HERE/patches/solvespace-riscos.patch"
+    cp "$HERE/src/guiriscos.cpp" "$HERE/src/riscos_compat.h" "$S/src/platform/"
+    : > "$S/.riscos-patched"
+else
+    # The port's own two files are copied every time, so they can be edited here.
+    cp "$HERE/src/guiriscos.cpp" "$HERE/src/riscos_compat.h" "$S/src/platform/"
+fi
+
+B=$WORK/build-riscos
+[ -f "$B/build.ninja" ] || cmake -S "$S" -B "$B" -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE="$RCD_DIR/cmake/riscos.cmake" -DCMAKE_BUILD_TYPE=Release \
+    -DENABLE_CLI=OFF -DENABLE_TESTS=OFF -DENABLE_OPENMP=OFF \
+    -DEIGEN3_INCLUDE_DIRS="$EIGEN_DIR" -DGIT_COMMIT_HASH="$SOLVESPACE_COMMIT"
+ninja -C "$B" solvespace
+"$HERE/package.sh" "$B" "$S" "$V"

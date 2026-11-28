@@ -1,0 +1,10 @@
+# Builds the RISC OS port for the Linux host, against the fake RISC OS desktop.
+list(APPEND CMAKE_MODULE_PATH "$ENV{RCD_DIR}/cmake")
+set(CMAKE_SYSTEM_NAME RISCOS)
+set(CMAKE_SYSTEM_PROCESSOR x86_64)
+set(CMAKE_C_COMPILER gcc)
+set(CMAKE_CXX_COMPILER g++)
+set(HOST_FLAGS "-no-pie -D__riscos__ -DRISCOS_HOST_TEST -isystem /home/claude/ss/host/fakeinc")
+set(CMAKE_C_FLAGS_INIT "${HOST_FLAGS}")
+set(CMAKE_CXX_FLAGS_INIT "${HOST_FLAGS}")
+set(CMAKE_EXE_LINKER_FLAGS_INIT "-no-pie")

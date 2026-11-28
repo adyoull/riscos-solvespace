@@ -1,0 +1,6 @@
+# The sources this port builds from (sh syntax; read by build.sh).
+# SolveSpace master, 2026-11-20 (3.3 development).
+SOLVESPACE_COMMIT=5553e843a9c33f79aca175f329c9c0d38d85bd11
+LIBDXFRW_COMMIT=8359399ff3eb96aec14fb160c9a5bc4796b60717
+LIBPNG_COMMIT=2b978915d82377df13fcbb1fb56660195ded868a
+FREETYPE_COMMIT=42608f77f20749dd6ddc9e0536788eaad70ea4b5

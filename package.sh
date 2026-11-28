@@ -1,0 +1,52 @@
+#!/bin/sh
+# package.sh BUILD_DIR SOLVESPACE_SRC VERSION: makes dist/SolveSpace-VERSION.zip
+# from a finished RISC OS build (see build.sh). Needs RCD_DIR, RISCOS_TOOLCHAIN
+# and RISCOS_DEVKIT, as riscos-crossdev's env.sh sets them.
+set -e
+HERE=$(cd "$(dirname "$0")" && pwd)
+B=$(cd "$1" && pwd); S=$(cd "$2" && pwd); V=$3
+: "${RCD_DIR:?}" "${RISCOS_TOOLCHAIN:?}" "${RISCOS_DEVKIT:?}" "${V:?}"
+OUT=$HERE/dist
+APP="$OUT/!SolveSpace"
+rm -rf "$APP" "$OUT/SolveSpace-$V.zip"
+mkdir -p "$APP/Licences"
+
+# The program: checked, stripped, then made an Absolute (AIF) file.
+"$RCD_DIR/checks/check-all.sh" "$B/bin/solvespace"
+"$RISCOS_TOOLCHAIN/bin/arm-riscos-gnueabihf-strip" -o "$OUT/solvespace.stripped" "$B/bin/solvespace"
+"$RISCOS_TOOLCHAIN/bin/elf2aif" -e "$OUT/solvespace.stripped" "$APP/!RunImage,ff8"
+rm "$OUT/solvespace.stripped"
+
+cp "$HERE/app/!SolveSpace/!Run,feb" "$HERE/app/!SolveSpace/!Boot,feb" "$HERE/app/!SolveSpace/!Help,fff" "$APP/"
+# Sprite names hold 12 characters, so the small one is "sm!solvespac".
+python3 "$RCD_DIR/package/png2sprite.py" "$APP/!Sprites,ff9" \
+    '!solvespace='"$HERE/app/icon-34.png" 'sm!solvespac='"$HERE/app/icon-17.png"
+cp "$RISCOS_TOOLCHAIN/riscos/PThrTicker,ffa" "$APP/"
+
+# The resources SolveSpace loads at run time (res/ in the build directory,
+# without CMake's own files or the Linux desktop files).
+mkdir "$APP/res"
+for d in banner.txt locales.txt fonts icons locales shaders threejs; do
+    cp -r "$B/res/$d" "$APP/res/"
+done
+
+cp "$S/COPYING.txt" "$APP/COPYING,fff"
+cp "$S/THIRD_PARTIES.txt" "$APP/Licences/SolveSpace-ThirdParties,fff"
+cp "$RISCOS_DEVKIT/LICENCES.txt" "$APP/Licences/riscos-mesa-devkit,fff"
+cp "$RISCOS_TOOLCHAIN/riscos/PThreadTicker-Licence,fff" "$APP/Licences/"
+cp "$S/extlib/libpng/LICENSE" "$APP/Licences/libpng,fff"
+cp "$S/extlib/freetype/LICENSE.TXT" "$APP/Licences/FreeType,fff"
+cp "$S/extlib/freetype/docs/FTL.TXT" "$APP/Licences/FreeType-FTL,fff"
+cp "$S/extlib/libdxfrw/COPYING" "$APP/Licences/libdxfrw,fff" 2>/dev/null || true
+cp "$HERE/LICENSE" "$APP/Licences/RISCOS-port,fff"
+
+# The WimpSlot in !Run must hold the whole program.
+need=$(( ($(stat -c %s "$APP/!RunImage,ff8") + $("$RISCOS_TOOLCHAIN/bin/arm-riscos-gnueabihf-size" "$B/bin/solvespace" | awk 'NR==2 {print $3}')) / 1024 + 512 ))
+slot=$(sed -n 's/^WimpSlot -min \([0-9]*\)K.*/\1/p' "$APP/!Run,feb")
+if [ "$slot" -lt "$need" ]; then
+    echo "!Run's WimpSlot (${slot}K) is too small: the program needs ${need}K" >&2
+    exit 1
+fi
+
+python3 "$RCD_DIR/package/rozip.py" "$OUT/SolveSpace-$V.zip" -C "$OUT" '!SolveSpace'
+ls -l "$OUT/SolveSpace-$V.zip"

@@ -1,0 +1,15 @@
+| !Run for !SolveSpace, the parametric 2D/3D CAD program, for RISC OS.
+| !RunImage is a UnixLib program converted to Absolute (AIF), so it needs
+| SharedUnixLibrary and ARMEABISupport (both from PackMan), not !SharedLibs.
+Set SolveSpace$Dir <Obey$Dir>
+IconSprites <SolveSpace$Dir>.!Sprites
+RMEnsure SharedUnixLibrary 1.16 IfThere System:Modules.SharedULib Then RMLoad System:Modules.SharedULib
+RMEnsure SharedUnixLibrary 1.16 Error SolveSpace needs SharedUnixLibrary 1.16 or later. Install it with PackMan.
+RMEnsure ARMEABISupport 0 IfThere System:Modules.ARMEABISupport Then RMLoad System:Modules.ARMEABISupport
+RMEnsure ARMEABISupport 0 Error SolveSpace needs the ARMEABISupport module. Install it with PackMan.
+| The OpenGL libraries inside the program can use threads.
+RMEnsure PThreadTicker 0.03 RMLoad <SolveSpace$Dir>.PThrTicker
+| The slot has to hold the whole program; its working memory is in a
+| dynamic area.
+WimpSlot -min 36864K -max 36864K
+Run <SolveSpace$Dir>.!RunImage %*0

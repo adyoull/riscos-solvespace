@@ -1,0 +1,70 @@
+SolveSpace for RISC OS
+======================
+
+SolveSpace is a parametric 2D and 3D CAD program: sketches held together by
+constraints, then extruded, revolved and combined into solid parts. It can
+export STL files for a 3D printer's slicer, STEP, DXF, SVG, PDF and more.
+
+  https://solvespace.com/        the manual and tutorials
+
+This is test build of a port to the RISC OS desktop. It draws with OpenGL
+ES 2 through riscos-mesa: on the GPU where !RISC3D has a driver for it,
+otherwise in software (slower, especially with big models).
+
+It needs RISC OS 5 on an ARMv7 or later machine (Raspberry Pi 2, 3, 4...),
+and the SharedUnixLibrary and ARMEABISupport modules from PackMan.
+
+Using it on RISC OS
+-------------------
+
+There are two windows: the drawing, and the property browser (the text
+window), which lists groups and shows what is selected.
+
+  Select (left)     select, drag points, click toolbar buttons and links.
+                    Double-click a dimension to change it.
+  Menu (middle)     click: the main menu (File, Edit, View, New Group,
+                    Sketch, Constrain, Analyze, Help).
+                    hold and drag: rotate the view.
+  Adjust (right)    drag: pan the view. click: SolveSpace's own menu for
+                    whatever is under the pointer.
+  Scroll wheel      zoom in the drawing; scroll the property browser.
+
+SolveSpace's keyboard shortcuts work when the drawing or the property
+browser has the input focus (click in it). The menus show them: ^ is Ctrl
+and the up arrow is Shift.
+
+Typing a value (a dimension, a name) opens a small box where the value is:
+Return accepts it; Escape, or a click elsewhere, leaves it unchanged.
+
+Saving and exporting open a save box. Drag the file icon to a directory
+display, or type a full file name and click Save. When there is more than
+one kind of file to choose from (exporting a mesh, say), click the line
+that names the kind of file to step through them. Files are named in the
+usual way for ported programs: bracket/slvs, bracket/stl.
+
+File > Slice... sends the part to the CuraSlice application to be turned
+into G-code for a 3D printer. The mesh of the active group is written as
+an STL file in the Scrap directory; CuraSlice is started if it isn't
+running (the Filer must have seen !CuraSlice). SolveSpace then shows the
+exported mesh: Escape returns to the drawing.
+
+Opening asks for a file: drag it to the Open window. A /slvs file can also
+be dragged to the drawing, the property browser or the icon bar icon at
+any time.
+
+Choices are kept in Choices:SolveSpace.Settings. If something goes wrong,
+<Wimp$ScrapDir>.SolveSpaceLog may say why.
+
+TrueType fonts for text in sketches are looked for in the application's
+res.fonts directory and in the directory named by SolveSpace$Fonts.
+
+Not on RISC OS (yet): full screen, tooltips, 3D mouse (SpaceNavigator)
+support, the command-line interface, and files opening by double-click.
+
+Licence
+-------
+
+SolveSpace is free software under the GNU General Public License, version
+3 or later: see COPYING. The RISC OS port's own files are under the MIT
+licence. The program includes Mesa, UnixLib, libpng, FreeType, zlib and
+others; their licences are in the Licences directory.

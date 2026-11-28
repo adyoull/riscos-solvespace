@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SolveSpace User Guide</title>
+<style>
+:root { --ink:#1d1d1f; --paper:#fffdf7; --accent:#b4471f; --soft:#f3efe4; --line:#d9d2bf;
+        --tip:#2f7d4f; --rem:#2a5d9f; --warn:#b3261e; --tech:#6b4fa0; --try:#9a6a00; }
+body { margin:0; background:var(--paper); color:var(--ink); font-family: "Homerton", "Helvetica Neue", Arial, sans-serif;
+       line-height:1.55; font-size:17px; }
+main { max-width:860px; margin:0 auto; padding:16px 18px 80px; }
+header.cover { background:#23395b; color:#fff; padding:40px 18px 34px; }
+header.cover div { max-width:860px; margin:0 auto; }
+header.cover h1 { font-size:2.4em; margin:0 0 6px; letter-spacing:-0.5px; }
+header.cover p { margin:4px 0; font-size:1.1em; color:#e6ecf5; }
+header.cover .badge { display:inline-block; background:#f2b134; color:#23395b; font-weight:bold; padding:3px 10px;
+                      border-radius:3px; margin-top:12px; }
+h2.part { margin-top:56px; padding:12px 14px; background:#23395b; color:#fff; font-size:1.5em; border-radius:4px; }
+h2.part small { display:block; font-size:0.6em; font-weight:normal; color:#cfd9ea; }
+h3.chapter { margin-top:40px; font-size:1.35em; border-bottom:3px solid var(--accent); padding-bottom:4px; }
+h3.chapter span { color:var(--accent); }
+h4 { margin:26px 0 6px; font-size:1.08em; }
+p.intro { font-style:italic; color:#4a4a4a; }
+figure { margin:18px 0; text-align:center; }
+figure img { max-width:100%; height:auto; border:1px solid var(--line); box-shadow:0 2px 6px rgba(0,0,0,0.12); }
+figcaption { font-size:0.88em; color:#555; margin-top:6px; }
+.box { border-left:6px solid; background:var(--soft); padding:10px 14px 10px 14px; margin:18px 0; border-radius:0 4px 4px 0; }
+.box b.label { display:block; font-size:0.85em; letter-spacing:1px; margin-bottom:2px; }
+.tip { border-color:var(--tip); } .tip b.label { color:var(--tip); }
+.rem { border-color:var(--rem); } .rem b.label { color:var(--rem); }
+.warn { border-color:var(--warn); } .warn b.label { color:var(--warn); }
+.tech { border-color:var(--tech); } .tech b.label { color:var(--tech); }
+.try { border-color:var(--try); background:#fbf4e2; } .try b.label { color:var(--try); }
+kbd { font-family:inherit; font-size:0.9em; background:#fff; border:1px solid #aaa; border-bottom-width:2px;
+      border-radius:3px; padding:0 5px; white-space:nowrap; }
+code { font-family: "Corpus", "Courier New", monospace; font-size:0.92em; background:#f0ece0; padding:0 3px; }
+table { border-collapse:collapse; width:100%; margin:14px 0; font-size:0.95em; }
+th, td { border:1px solid var(--line); padding:6px 8px; text-align:left; vertical-align:top; }
+th { background:var(--soft); }
+ol.steps li { margin-bottom:6px; }
+nav.toc { background:var(--soft); border:1px solid var(--line); padding:6px 18px 12px; border-radius:4px; }
+nav.toc ul { padding-left:20px; margin:4px 0; }
+nav.toc li { margin:2px 0; }
+.small { font-size:0.88em; color:#555; }
+a { color:#1f5fa8; }
+pre { background:#f0ece0; padding:10px 14px; border-radius:4px; overflow-x:auto; }
+pre code { background:none; padding:0; }
+</style>
+</head>
+<body>
+<header class="cover">
+<div>
+<h1>SolveSpace User Guide</h1>
+<p>Designing parts in 3D on RISC OS</p>
+<p>Start here if you've never used a CAD program before. If you know SolveSpace from another computer, go straight to Chapter 3 and Part IV.</p>
+<span class="badge">SolveSpace 3.3 for RISC OS, test build 4</span>
+</div>
+</header>
+<main>
+
+<nav class="toc">
+<h3>Contents</h3>
+<ul>
+<li><a href="#intro">Introduction</a></li>
+<li><a href="#part1">Part I: Getting Started</a>
+<ul><li><a href="#ch1">1. What SolveSpace does</a></li><li><a href="#ch2">2. Installing and starting</a></li><li><a href="#ch3">3. Finding your way round</a></li></ul></li>
+<li><a href="#part2">Part II: Your First Part</a>
+<ul><li><a href="#ch4">4. Sketching a rectangle</a></li><li><a href="#ch5">5. Giving it a size</a></li><li><a href="#ch6">6. Adding a hole</a></li><li><a href="#ch7">7. Making it solid</a></li></ul></li>
+<li><a href="#part3">Part III: Files and Printing</a>
+<ul><li><a href="#ch8">8. Saving and opening</a></li><li><a href="#ch9">9. Exporting</a></li><li><a href="#ch10">10. Slicing for a 3D printer</a></li></ul></li>
+<li><a href="#part4">Part IV: The Part of Tens</a>
+<ul><li><a href="#ch11">11. Ten keys to learn first</a></li><li><a href="#ch12">12. Ten problems and what to do about them</a></li><li><a href="#ch13">13. Ten things for people who know SolveSpace</a></li></ul></li>
+<li><a href="#appA">Appendix: mouse, keys and menus</a></li>
+</ul>
+</nav>
+
+<!-- ======================================================================= -->
+<h2 class="part" id="intro">Introduction</h2>
+
+<p>SolveSpace is a CAD program: you draw a flat shape, say how big it is, and pull it out into a solid. From there you can cut holes, add more shapes, and send the result to a 3D printer. It has been on Windows, Linux and the Mac for years. This is the same program on the RISC OS desktop.</p>
+
+<h4>About this guide</h4>
+<p>This guide gets you started on RISC OS: where things are, which mouse button does what, and how to make a first part and print it. It doesn't try to teach all of SolveSpace. The program's own reference manual and tutorials, at solvespace.com, do that, and everything in them applies here once you know the RISC OS differences in <a href="#ch3">Chapter 3</a>.</p>
+<p>If you're new to CAD, work through <a href="#part2">Part II</a> with the program open. It takes about ten minutes. The pictures are screenshots of SolveSpace on RISC OS 5 on a Raspberry Pi 4.</p>
+
+<h4>This is a test build</h4>
+<p>SolveSpace 3.3 for RISC OS, test build 4, has been used for simple parts on a Raspberry Pi 4. Everything in Part II has been done on that machine. A few things in this guide have so far only been tried on the developer's test system, not on a real RISC OS computer: moving the view with Adjust, zooming with the wheel, saving by dragging the file icon, opening a file (by dragging it in, or with the Open box), other languages, and drawing without a graphics driver. <b>Save your work often.</b></p>
+
+<h4>What we assume you know</h4>
+<p>You should know the three mouse buttons (Select on the left, Menu in the middle, Adjust on the right), and how to drag a file to a Filer window. You don't need to know anything about CAD.</p>
+
+<h4>The boxes in this guide</h4>
+<div class="box tip"><b class="label">TIP</b>A quicker or easier way to do something.</div>
+<div class="box rem"><b class="label">REMEMBER</b>Worth keeping in mind as you work.</div>
+<div class="box warn"><b class="label">WARNING</b>Get this wrong and you could lose work, or time.</div>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>How it works underneath. You can skip these.</div>
+<div class="box try"><b class="label">TRY IT</b>A short exercise to do yourself.</div>
+
+<!-- ======================================================================= -->
+<h2 class="part" id="part1">Part I: Getting Started<small>What it is, and where everything is</small></h2>
+
+<h3 class="chapter" id="ch1"><span>1</span> What SolveSpace does</h3>
+<p class="intro">Three ideas that make it different from a drawing program.</p>
+<table>
+<tr><th>Idea</th><th>What it means</th></tr>
+<tr><td>Sketch</td><td>A flat drawing made of lines, circles and arcs. Every solid starts as one.</td></tr>
+<tr><td>Constraint</td><td>A rule the sketch must obey: this line is 60 mm long, these two are at right angles, this point sits on that circle. You don't draw to size; you draw roughly and then say what the sizes are. SolveSpace moves the drawing to fit, and keeps it fitting when you change a number later.</td></tr>
+<tr><td>Group</td><td>A step in building the part: a sketch, then an extrusion of it, then another sketch on one of its faces, and so on. The list of groups is the history of the part, and you can go back and change any step.</td></tr>
+</table>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>This is SolveSpace's own code with a new layer underneath that talks to the RISC OS desktop. It draws with OpenGL ES through riscos-mesa. With RISC3D and a graphics driver loaded (V3DRender on a Raspberry Pi 4) the drawing is done by the graphics processor.</div>
+
+<h3 class="chapter" id="ch2"><span>2</span> Installing and starting</h3>
+<p>SolveSpace needs RISC OS 5 on an ARMv7 or later machine (a Raspberry Pi 2 or newer) with about 90 MB of memory free, and two modules that PackMan installs: <b>SharedUnixLibrary</b> (1.16 or later) and <b>ARMEABISupport</b>. It has been tested with <b>RISC3D</b> and V3DRender on a Raspberry Pi 4.</p>
+<ol class="steps">
+<li>Unzip the SolveSpace archive and copy <b>!SolveSpace</b> to where you keep your applications.</li>
+<li>Double-click <b>!SolveSpace</b>. After a few seconds two windows open, and its icon appears on the icon bar.</li>
+</ol>
+<figure><img src="images/windows.png" alt="SolveSpace's two windows"><figcaption>SolveSpace as it opens: the drawing on the left, with the toolbar down its edge, and the Property Browser on the right.</figcaption></figure>
+<figure><img src="images/iconbar.png" alt="The SolveSpace icon on the icon bar"><figcaption>SolveSpace's icon on the icon bar is the small set of coloured axes, left of the hand. It is faint in this version.</figcaption></figure>
+<p>Clicking the icon bar icon with Select brings the drawing window to the front. Clicking it with Menu gives a menu with <b>Quit</b>.</p>
+<div class="box rem"><b class="label">REMEMBER</b>If SolveSpace says it needs SharedUnixLibrary or ARMEABISupport, install that module with PackMan and start again.</div>
+
+<h3 class="chapter" id="ch3"><span>3</span> Finding your way round</h3>
+<p class="intro">Two windows, one menu, and a job for each mouse button.</p>
+<h4>The two windows</h4>
+<p>The <b>drawing window</b> is where the part is. Down its left edge is the <b>toolbar</b>: drawing tools at the top, constraints in the middle, ways of making solids below. The tools don't show their names in this version; the Sketch, Constrain and New Group menus list the same things by name.</p>
+<p>The <b>Property Browser</b> is a window of text. It lists the groups in your part, and shows the details of whatever is selected. The blue words in it are links: click one to go there or to change that thing. <b>home</b>, at the top left, goes back to the list of groups.</p>
+<h4>The menu</h4>
+<p>RISC OS programs have no menu bar. Click <b>Menu</b> anywhere in the drawing window, without moving the mouse, and SolveSpace's main menu opens: File, Edit, View, New Group, Sketch, Constrain, Analyze and Help. The keys beside the entries are short cuts: <code>^S</code> means Ctrl+S, and an arrow before it means Shift as well.</p>
+<figure><img src="images/file-menu.png" alt="The main menu and the File menu"><figcaption>The main menu, opened with a click of Menu, and its File menu. (The part in the picture is the one you'll make in Part II.)</figcaption></figure>
+<h4>The mouse</h4>
+<table>
+<tr><th>Do this</th><th>To</th></tr>
+<tr><td>Click Select</td><td>Select what's under the pointer, or place a point while drawing. Click empty space to select nothing.</td></tr>
+<tr><td>Drag with Select</td><td>Move a point or a line. The sketch follows, as far as its constraints allow.</td></tr>
+<tr><td>Double-click Select on a dimension</td><td>Change its value.</td></tr>
+<tr><td>Click Menu</td><td>Open the main menu.</td></tr>
+<tr><td>Drag with Menu</td><td>Turn the view round.</td></tr>
+<tr><td>Drag with Adjust, or Shift and drag with Menu</td><td>Slide the view sideways (pan).</td></tr>
+<tr><td>Click Adjust</td><td>Open a short menu for what's under the pointer.</td></tr>
+<tr><td>Turn the wheel</td><td>Zoom in and out.</td></tr>
+</table>
+<h4>The keyboard</h4>
+<p>Most tools have a single key: <kbd>R</kbd> for a rectangle, <kbd>C</kbd> for a circle, <kbd>D</kbd> for a dimension. The keys go to whichever SolveSpace window has the input focus: if a key does nothing, click in the drawing window first. <kbd>Escape</kbd> stops what you're doing and selects nothing.</p>
+<div class="box tip"><b class="label">TIP</b>Lost the part off the edge of the window? Press <kbd>F</kbd> (Zoom To Fit, on the View menu).</div>
+<div class="box try"><b class="label">TRY IT</b>Click Menu in the drawing window and look through each of the menus without choosing anything. Press <kbd>Escape</kbd> to close them.</div>
+
+<!-- ======================================================================= -->
+<h2 class="part" id="part2">Part II: Your First Part<small>A block with a hole through it</small></h2>
+
+<h3 class="chapter" id="ch4"><span>4</span> Sketching a rectangle</h3>
+<p>SolveSpace starts with a new, empty sketch on a flat plane, seen from straight above. The Property Browser shows it as <code>g002-sketch-in-plane</code>.</p>
+<ol class="steps">
+<li>Click in the drawing window, so that it has the input focus.</li>
+<li>Press <kbd>R</kbd>, or click the rectangle tool at the top of the toolbar.</li>
+<li>Click where one corner should be, move the pointer, and click again for the opposite corner.</li>
+<li>Press <kbd>Escape</kbd>.</li>
+</ol>
+<figure><img src="images/rectangle.png" alt="A rectangle in the sketch"><figcaption>A rectangle. The small H and V marks are constraints that SolveSpace has added itself: these lines stay horizontal and vertical.</figcaption></figure>
+<p>The rectangle isn't any particular size yet. Drag one of its corners with Select: it stretches, and it stays a rectangle, because of those H and V constraints.</p>
+<div class="box rem"><b class="label">REMEMBER</b>The Property Browser shows a number under <b>dof</b> beside the sketch. It is how many ways the sketch can still move ("degrees of freedom"). When you've pinned everything down it says <b>ok</b>.</div>
+
+<h3 class="chapter" id="ch5"><span>5</span> Giving it a size</h3>
+<ol class="steps">
+<li>Click one of the rectangle's lines with Select. It changes colour to show that it is selected.</li>
+<li>Press <kbd>D</kbd> (Distance / Diameter, on the Constrain menu). A dimension appears beside the line, with a box to type in.</li>
+<li>Press <kbd>Ctrl</kbd>+<kbd>U</kbd> to clear the box, type the length you want, 60 for example, and press <kbd>Return</kbd>.</li>
+</ol>
+<figure><img src="images/dimension-edit.png" alt="Typing a dimension"><figcaption>The box opens showing the length as drawn. Clear it with Ctrl+U and type the one you want.</figcaption></figure>
+<figure><img src="images/dimension.png" alt="The rectangle at its new size"><figcaption>With 60 typed and Return pressed, the rectangle is 60 mm wide.</figcaption></figure>
+<p>Do the same for one of the upright lines, and the rectangle has a size. To change a dimension later, double-click its number: the same box opens.</p>
+<div class="box rem"><b class="label">REMEMBER</b>Typing doesn't replace what is in the box, it adds to it: 60 typed after 80.00 would give 80.0060. <kbd>Ctrl</kbd>+<kbd>U</kbd> clears the box, as in any RISC OS writable field. Clicking outside the box, or pressing <kbd>Escape</kbd>, leaves the dimension as it was.</div>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>Dimensions are in millimetres unless you change the units on the View menu, under Dimension Units.</div>
+
+<h3 class="chapter" id="ch6"><span>6</span> Adding a hole</h3>
+<ol class="steps">
+<li>Press <kbd>C</kbd>, or click the circle tool.</li>
+<li>Click inside the rectangle for the centre, move the pointer out, and click again to set how big the circle is.</li>
+<li>Press <kbd>Escape</kbd>.</li>
+</ol>
+<p>A closed shape inside another closed shape becomes a hole when the sketch is made solid. To give the circle an exact size, click it, press <kbd>D</kbd>, clear the box with <kbd>Ctrl</kbd>+<kbd>U</kbd> and type its diameter.</p>
+
+<h3 class="chapter" id="ch7"><span>7</span> Making it solid</h3>
+<ol class="steps">
+<li>Press <kbd>Shift</kbd>+<kbd>X</kbd>, or click Menu and choose <b>New Group</b>, then <b>Extrude</b>. The sketch is pulled out into a solid, and the Property Browser shows the new group, <code>g003-extrude</code>.</li>
+<li>Hold Menu down and drag in the drawing window to turn the part round and see it.</li>
+</ol>
+<figure><img src="images/part.png" alt="The finished part"><figcaption>The rectangle and circle extruded into a block with a hole, turned to show three sides. The Property Browser shows the extrusion's settings.</figcaption></figure>
+<p>That is a complete part: you can save it (<a href="#ch8">Chapter 8</a>) or print it (<a href="#ch10">Chapter 10</a>).</p>
+<div class="box try"><b class="label">TRY IT</b>In the Property Browser, click <b>home</b>. Each group in the list has a round button under <b>active</b>, at the left: click the one beside <code>g002-sketch-in-plane</code> to go back to working on the sketch, and its dimensions reappear. Double-click the 60.00, press <kbd>Ctrl</kbd>+<kbd>U</kbd>, type 80 and press <kbd>Return</kbd>. Then click the round button beside <code>g003-extrude</code>: the solid has followed.</div>
+<div class="box tip"><b class="label">TIP</b>From here, the tutorials at solvespace.com show the rest: drawing on a face of the solid, cutting pockets, turning shapes on a lathe, and putting parts together.</div>
+
+<!-- ======================================================================= -->
+<h2 class="part" id="part3">Part III: Files and Printing<small>Keeping your work, and making it real</small></h2>
+
+<h3 class="chapter" id="ch8"><span>8</span> Saving and opening</h3>
+<h4>Saving</h4>
+<ol class="steps">
+<li>Press <kbd>Ctrl</kbd>+<kbd>S</kbd>, or choose <b>File</b>, then <b>Save</b>. The first time, or with <b>Save As...</b> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>), a save box opens.</li>
+<li>Drag the file icon to a directory display. Or press <kbd>Ctrl</kbd>+<kbd>U</kbd> to clear the box, type a full file name and press <kbd>Return</kbd>.</li>
+</ol>
+<figure><img src="images/save-box.png" alt="The save box"><figcaption>The save box. SolveSpace's own files end <code>/slvs</code>. Here it remembers the directory used last time; the first time it shows only a name.</figcaption></figure>
+<p>After the first save, Ctrl+S saves to the same file without asking.</p>
+<h4>Opening</h4>
+<p>Drag a <code>/slvs</code> file from a Filer window to the drawing window, or to SolveSpace's icon on the icon bar. Or choose <b>File</b>, then <b>Open...</b> (<kbd>Ctrl</kbd>+<kbd>O</kbd>): a box opens asking for the file, and you drag the file to it.</p>
+<h4>Leaving</h4>
+<p>Press <kbd>Ctrl</kbd>+<kbd>Q</kbd>, or choose <b>File</b>, then <b>Exit</b>, or <b>Quit</b> from the icon bar menu. If there are changes you haven't saved, SolveSpace asks what to do.</p>
+<figure><img src="images/quit-box.png" alt="The question about unsaved changes"><figcaption>Leaving with unsaved changes: Cancel goes back to the drawing, Don't Save throws the changes away, Save saves first.</figcaption></figure>
+<div class="box warn"><b class="label">WARNING</b>Double-clicking a <code>/slvs</code> file in the Filer doesn't open it in this version. Start SolveSpace and drag the file in.</div>
+
+<h3 class="chapter" id="ch9"><span>9</span> Exporting</h3>
+<p>The File menu's Export entries save the part in forms other programs can read. Each opens a save box like the one for saving.</p>
+<table>
+<tr><th>Menu entry</th><th>What you get</th></tr>
+<tr><td>Export Triangle Mesh...</td><td>The solid as a mesh. STL is the form that slicers and most 3D programs read.</td></tr>
+<tr><td>Export 2d View..., Export 2d Section...</td><td>A flat drawing of the part as you see it, or of a slice through it.</td></tr>
+<tr><td>Export 3d Wireframe..., Export Surfaces...</td><td>The edges, or the exact surfaces, for other CAD programs.</td></tr>
+<tr><td>Export Image...</td><td>A picture of the drawing window.</td></tr>
+</table>
+<p>Where an export can be saved as more than one kind of file, the save box names the kind under the file name, with "(click to change)". Click that line to step through the kinds.</p>
+<div class="box rem"><b class="label">REMEMBER</b>After exporting a mesh or a 2d view, SolveSpace shows what it exported on the part and says "previewing exported geometry; press Esc to return". Press <kbd>Escape</kbd> to carry on.</div>
+
+<h3 class="chapter" id="ch10"><span>10</span> Slicing for a 3D printer</h3>
+<p>A 3D printer needs the part turned into a list of moves, which is called slicing. On RISC OS that is CuraSlice's job, and SolveSpace can hand the part straight to it.</p>
+<ol class="steps">
+<li>With the part on screen, click Menu and choose <b>File</b>, then <b>Slice...</b>.</li>
+<li>CuraSlice starts, if it isn't running, and its window comes to the front with your part as its model.</li>
+<li>Choose your printer and click <b>Slice</b> there. The CuraSlice User Guide takes it from here.</li>
+</ol>
+<figure><img src="images/with-curaslice.png" alt="CuraSlice in front of SolveSpace"><figcaption>After File, Slice...: CuraSlice in front of the part. Its Printer settings window, on the right, has been opened too, from the Printer settings... button; close it before you slice.</figcaption></figure>
+<div class="box rem"><b class="label">REMEMBER</b>For SolveSpace to start CuraSlice, the Filer must have seen <b>!CuraSlice</b> since the computer was switched on: open the directory it is in once. If it hasn't, SolveSpace tells you so.</div>
+<div class="box rem"><b class="label">REMEMBER</b>Slice... exports a mesh, so SolveSpace then shows "previewing exported geometry; press Esc to return": press <kbd>Escape</kbd> in the drawing window to go on working.</div>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>Slice... writes the solid as an STL file in the Scrap directory, named after your file (or "untitled"), and offers it to CuraSlice with the same message the Filer sends for a double-click.</div>
+
+<!-- ======================================================================= -->
+<h2 class="part" id="part4">Part IV: The Part of Tens<small>Keys, cures and differences</small></h2>
+
+<h3 class="chapter" id="ch11"><span>11</span> Ten keys to learn first</h3>
+<ol>
+<li><kbd>Escape</kbd>: stop what you're doing; select nothing.</li>
+<li><kbd>S</kbd>: draw line segments. <kbd>R</kbd>: a rectangle. <kbd>C</kbd>: a circle.</li>
+<li><kbd>D</kbd>: give the selected line or circle a dimension.</li>
+<li><kbd>H</kbd> / <kbd>V</kbd>: make the selected line horizontal / vertical.</li>
+<li><kbd>Delete</kbd>: delete what's selected.</li>
+<li><kbd>Shift</kbd>+<kbd>X</kbd>: extrude the sketch into a solid.</li>
+<li><kbd>F</kbd>: zoom to fit the part in the window. <kbd>+</kbd> / <kbd>-</kbd>: zoom in / out.</li>
+<li><kbd>W</kbd>: look straight at the sketch's plane again.</li>
+<li><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd>: undo / redo.</li>
+<li><kbd>Ctrl</kbd>+<kbd>S</kbd>: save.</li>
+</ol>
+
+<h3 class="chapter" id="ch12"><span>12</span> Ten problems and what to do about them</h3>
+<table>
+<tr><th>Problem</th><th>What to do</th></tr>
+<tr><td>Keys do nothing</td><td>Click in the drawing window to give it the input focus.</td></tr>
+<tr><td>The menu doesn't open</td><td>Click Menu without moving the mouse: a drag with Menu turns the view instead.</td></tr>
+<tr><td>The part has gone off the screen</td><td>Press <kbd>F</kbd> to fit it in the window.</td></tr>
+<tr><td>The view is at an odd angle</td><td>Press <kbd>W</kbd> while in a sketch to look straight at it, or choose View, Nearest Isometric View.</td></tr>
+<tr><td>"previewing exported geometry; press Esc to return"</td><td>Press <kbd>Escape</kbd>. It follows a mesh or 2d export, and every Slice....</td></tr>
+<tr><td>The Property Browser has disappeared</td><td>Press <kbd>Tab</kbd> in the drawing window (Show Property Browser, on the View menu).</td></tr>
+<tr><td>A dimension makes lines turn red</td><td>The sketch can't obey all its constraints at once. Undo with <kbd>Ctrl</kbd>+<kbd>Z</kbd>, or delete one of the constraints that disagree.</td></tr>
+<tr><td>Extrude does nothing useful</td><td>The sketch must be a closed shape with no gaps and no loose ends. Drag the corners to find where it is open.</td></tr>
+<tr><td>"CuraSlice wasn't found..."</td><td>Open the directory that holds !CuraSlice, then choose Slice... again.</td></tr>
+<tr><td>Something has gone wrong and you want to report it</td><td>SolveSpace writes a log as it runs, in <code>&lt;Wimp$ScrapDir&gt;.SolveSpaceLog</code>. Send it with a description of what you did.</td></tr>
+</table>
+
+<h3 class="chapter" id="ch13"><span>13</span> Ten things for people who know SolveSpace</h3>
+<ol>
+<li><b>It's the 3.3 development version</b> (upstream commit 5553e843), with a new platform layer, File, Slice..., and a few small changes to build it for RISC OS.</li>
+<li><b>No menu bar.</b> The whole menu is on a click of Menu in either the drawing window or the Property Browser.</li>
+<li><b>Middle-drag is Menu-drag</b>, and the right button is Adjust. Shift and Ctrl with a Menu-drag pan and spin as usual.</li>
+<li><b>File boxes are RISC OS save boxes.</b> There is no file chooser: you drag, or type a full name. File names are RISC OS ones, so the extension follows a slash: <code>bracket/slvs</code>.</li>
+<li><b>No full screen.</b> Use the window's Toggle Size icon.</li>
+<li><b>English to start with.</b> Help, Language lists SolveSpace's other languages; they haven't been tried on RISC OS, and those not written in Latin letters won't display properly.</li>
+<li><b>Settings</b> are kept in <code>Choices:SolveSpace.Settings</code>.</li>
+<li><b>File, Slice...</b> is new, and only on RISC OS (<a href="#ch10">Chapter 10</a>).</li>
+<li><b>One instance, one file</b>, as elsewhere. Linked files (New Group, Link / Assemble...) are chosen with the same drag-a-file box as Open.</li>
+<li><b>The source</b> of the port is at github.com/adyoull/riscos-solvespace.</li>
+</ol>
+
+<!-- ======================================================================= -->
+<h2 class="part" id="appA">Appendix: mouse, keys and menus</h2>
+<h4>Mouse</h4>
+<table>
+<tr><th>Button</th><th>Click</th><th>Drag</th></tr>
+<tr><td>Select</td><td>Select; place a point; follow a link in the Property Browser</td><td>Move a point or line</td></tr>
+<tr><td>Menu</td><td>The main menu</td><td>Turn the view (with Shift: pan; with Ctrl: spin it flat)</td></tr>
+<tr><td>Adjust</td><td>A menu for what's under the pointer</td><td>Pan</td></tr>
+<tr><td>Wheel</td><td colspan="2">Zoom</td></tr>
+</table>
+<h4>Keys</h4>
+<table>
+<tr><th>Key</th><th>Does</th><th>Key</th><th>Does</th></tr>
+<tr><td><kbd>S</kbd></td><td>Line segment</td><td><kbd>D</kbd></td><td>Distance / diameter</td></tr>
+<tr><td><kbd>R</kbd></td><td>Rectangle</td><td><kbd>N</kbd></td><td>Angle</td></tr>
+<tr><td><kbd>C</kbd></td><td>Circle</td><td><kbd>H</kbd> / <kbd>V</kbd></td><td>Horizontal / vertical</td></tr>
+<tr><td><kbd>A</kbd></td><td>Arc of a circle</td><td><kbd>O</kbd></td><td>On point / curve / plane</td></tr>
+<tr><td><kbd>B</kbd></td><td>Bezier curve</td><td><kbd>Q</kbd></td><td>Equal length / radius</td></tr>
+<tr><td><kbd>T</kbd></td><td>Text</td><td><kbd>L</kbd></td><td>Parallel / tangent</td></tr>
+<tr><td><kbd>P</kbd></td><td>Datum point</td><td><kbd>M</kbd></td><td>At midpoint</td></tr>
+<tr><td><kbd>G</kbd></td><td>Toggle construction</td><td><kbd>Y</kbd></td><td>Symmetric</td></tr>
+<tr><td><kbd>Shift</kbd>+<kbd>X</kbd></td><td>Extrude</td><td><kbd>Shift</kbd>+<kbd>L</kbd></td><td>Lathe</td></tr>
+<tr><td><kbd>Shift</kbd>+<kbd>W</kbd></td><td>Sketch in new workplane</td><td><kbd>Shift</kbd>+<kbd>3</kbd></td><td>Sketch in 3d</td></tr>
+<tr><td><kbd>F</kbd></td><td>Zoom to fit</td><td><kbd>+</kbd> / <kbd>-</kbd></td><td>Zoom in / out</td></tr>
+<tr><td><kbd>W</kbd></td><td>Align view to workplane</td><td><kbd>Tab</kbd></td><td>Show or hide the Property Browser</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd></td><td>Undo / redo</td><td><kbd>Delete</kbd></td><td>Delete</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>N</kbd> / <kbd>O</kbd></td><td>New / Open</td><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save (with Shift: Save As)</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Q</kbd></td><td>Exit</td><td><kbd>Escape</kbd></td><td>Stop; select nothing</td></tr>
+</table>
+<h4>The menus</h4>
+<table>
+<tr><th>Menu</th><th>What's in it</th></tr>
+<tr><td>File</td><td>New, Open, Save, the exports, Slice..., Import, Exit</td></tr>
+<tr><td>Edit</td><td>Undo and redo, cut, copy and paste, selecting, line styles, the view's projection, Configuration</td></tr>
+<tr><td>View</td><td>Zooming, standard views, the grid, units, showing the toolbar and the Property Browser</td></tr>
+<tr><td>New Group</td><td>The ways of making the next step: a new sketch, extrude, lathe, revolve, helix, stepped copies, linking another file</td></tr>
+<tr><td>Sketch</td><td>The drawing tools</td></tr>
+<tr><td>Constrain</td><td>The constraints</td></tr>
+<tr><td>Analyze</td><td>Measuring volume and area, and checks on the solid</td></tr>
+<tr><td>Help</td><td>Language, the website and manual, and About</td></tr>
+</table>
+
+<p class="small">SolveSpace is free software (GNU General Public License, version 3 or later) by Jonathan Westhues and its contributors. The RISC OS port is by Andrew Youll; its own files are under the MIT licence. This guide is for SolveSpace 3.3 for RISC OS, test build 4. The screenshots were taken on RISC OS 5 on a Raspberry Pi 4 with RISC3D and V3DRender.</p>
+</main>
+</body>
+</html>

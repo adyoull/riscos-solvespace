@@ -1,0 +1,356 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f69bce3..1031d71 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -251,25 +251,30 @@ if(ENABLE_GUI OR ENABLE_CLI)
+     add_subdirectory(extlib/libdxfrw)
+ endif()
+ 
+-message(STATUS "Using in-tree mimalloc")
+-set(MI_OVERRIDE OFF CACHE BOOL "")
+-set(MI_BUILD_SHARED OFF CACHE BOOL "")
+-set(MI_BUILD_OBJECT OFF CACHE BOOL "")
+-set(MI_BUILD_TESTS OFF CACHE BOOL "")
+-if(EMSCRIPTEN)
+-    # HACK: We only use mimalloc for the temporary heap, not as a general purpose
+-    # allocator. However, the Emscripten port of mimalloc assumes that it is used
+-    # as the system allocator, and depends on the slow emmalloc allocator.
+-    # We do not want to enable emmalloc, as that would slow down allocations all
+-    # over the place, so we must either use mimalloc as the system allocator as
+-    # well, or override its definitions to just use the existing system allocator.
+-    # The latter option is the least intrusive change from a stability standpoint,
+-    # so for now that's what we do here. We can try to convert to mimalloc wholsale
+-    # and remove this hack if we find the need to do so in the future.
+-    set(MI_EXTRA_CPPDEFS "emmalloc_free=free;emmalloc_memalign=memalign" CACHE INTERNAL "")
+-endif()
+-add_subdirectory(extlib/mimalloc EXCLUDE_FROM_ALL)
+-set(MIMALLOC_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/extlib/mimalloc/include)
++if(RISCOS)
++    # The temporary arena is built on malloc (src/platform/platformbase.cpp).
++    add_library(mimalloc-static INTERFACE)
++else()
++    message(STATUS "Using in-tree mimalloc")
++    set(MI_OVERRIDE OFF CACHE BOOL "")
++    set(MI_BUILD_SHARED OFF CACHE BOOL "")
++    set(MI_BUILD_OBJECT OFF CACHE BOOL "")
++    set(MI_BUILD_TESTS OFF CACHE BOOL "")
++    if(EMSCRIPTEN)
++        # HACK: We only use mimalloc for the temporary heap, not as a general purpose
++        # allocator. However, the Emscripten port of mimalloc assumes that it is used
++        # as the system allocator, and depends on the slow emmalloc allocator.
++        # We do not want to enable emmalloc, as that would slow down allocations all
++        # over the place, so we must either use mimalloc as the system allocator as
++        # well, or override its definitions to just use the existing system allocator.
++        # The latter option is the least intrusive change from a stability standpoint,
++        # so for now that's what we do here. We can try to convert to mimalloc wholsale
++        # and remove this hack if we find the need to do so in the future.
++        set(MI_EXTRA_CPPDEFS "emmalloc_free=free;emmalloc_memalign=memalign" CACHE INTERNAL "")
++    endif()
++    add_subdirectory(extlib/mimalloc EXCLUDE_FROM_ALL)
++    set(MIMALLOC_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/extlib/mimalloc/include)
++endif()
+ 
+ if(NOT FORCE_VENDORED_Eigen3)
+     find_package(Eigen3 CONFIG)
+@@ -287,7 +292,38 @@ endif()
+ 
+ 
+ if(ENABLE_GUI OR ENABLE_CLI)
+-    if(WIN32 OR APPLE OR EMSCRIPTEN)
++    if(RISCOS)
++        # RISC OS (riscos-crossdev): zlib comes from the riscos-mesa devkit;
++        # libpng and FreeType are built in-tree, as static libraries. Cairo is
++        # only used by the command-line interface and the tests, which aren't built.
++        include(FindVendoredPackage)
++        include(AddVendoredSubdirectory)
++
++        find_package(ZLIB REQUIRED)
++
++        set(FORCE_VENDORED_PNG      ON)
++        set(FORCE_VENDORED_Freetype ON)
++
++        find_vendored_package(PNG libpng
++            SKIP_INSTALL_ALL        ON
++            PNG_LIBRARY             png_static
++            PNG_SHARED              OFF
++            PNG_STATIC              ON
++            PNG_TOOLS               OFF
++            PNG_TESTS               OFF
++            PNG_FRAMEWORK           OFF
++            PNG_HARDWARE_OPTIMIZATIONS OFF
++            PNG_PNG_INCLUDE_DIR     ${CMAKE_SOURCE_DIR}/extlib/libpng)
++        list(APPEND PNG_PNG_INCLUDE_DIR ${CMAKE_BINARY_DIR}/extlib/libpng)
++
++        find_vendored_package(Freetype freetype
++            FT_DISABLE_BZIP2        ON
++            FT_DISABLE_HARFBUZZ     ON
++            FT_DISABLE_BROTLI       ON
++            FT_DISABLE_PNG          ON
++            FREETYPE_LIBRARY        freetype
++            FREETYPE_INCLUDE_DIRS   ${CMAKE_SOURCE_DIR}/extlib/freetype/include)
++    elseif(WIN32 OR APPLE OR EMSCRIPTEN)
+         # On Win32 and macOS we use vendored packages, since there is little to no benefit
+         # to trying to find system versions. In particular, trying to link to libraries from
+         # Homebrew or macOS system libraries into the .app file is highly likely to result
+@@ -414,6 +450,18 @@ if(ENABLE_GUI)
+         find_library(APPKIT_LIBRARY AppKit REQUIRED)
+     elseif(EMSCRIPTEN)
+         # Everything is built in
++    elseif(RISCOS)
++        # OpenGL ES 2 through riscos-mesa's EGL. RISC3D chooses the GPU or
++        # software at run time; libMesaGPU is the Pi 4 driver RISC3D may use.
++        find_library(RISCOS_EGL_LIBRARY     EGL     REQUIRED)
++        find_library(RISCOS_OSMESA_LIBRARY  OSMesa  REQUIRED)
++        find_library(RISCOS_MESAGPU_LIBRARY MesaGPU)
++        find_path(OPENGL_INCLUDE_DIR GLES2/gl2.h REQUIRED)
++        set(OPENGL_LIBRARIES ${RISCOS_EGL_LIBRARY} ${RISCOS_OSMESA_LIBRARY})
++        if(RISCOS_MESAGPU_LIBRARY AND NOT RISCOS_NO_GPU)
++            list(APPEND OPENGL_LIBRARIES -Wl,-u,riscos_mesa_gpu ${RISCOS_MESAGPU_LIBRARY})
++        endif()
++        list(APPEND OPENGL_LIBRARIES stdc++ ${ZLIB_LIBRARY} m)
+     else()
+         find_package(OpenGL REQUIRED)
+         find_package(SpaceWare)
+@@ -464,6 +512,11 @@ endif()
+ 
+ # solvespace-only compiler flags
+ 
++if(RISCOS)
++    # UnixLib lacks a few declarations that the sources (and Eigen) expect.
++    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -include ${CMAKE_SOURCE_DIR}/src/platform/riscos_compat.h")
++endif()
++
+ if(WIN32)
+     add_definitions(
+         -D_CRT_SECURE_NO_DEPRECATE
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 9574a5b..cf7bd7a 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -103,6 +103,7 @@ VERSION_GIT_HASH=${solvespace_GIT_HASH}\n\
+ 
+ if(ENABLE_GUI OR ENABLE_CLI)
+     set(every_platform_SOURCES
++        platform/guiriscos.cpp
+         platform/guiwin.cpp
+         platform/guigtk.cpp
+         platform/guimac.mm
+@@ -382,6 +383,14 @@ if(ENABLE_GUI)
+                     ${EXECUTABLE_OUTPUT_PATH}/filemanagerui.js
+             COMMENT "Copying UI script filemanagerui.sj"
+             VERBATIM)
++    elseif(RISCOS)
++        target_sources(solvespace PRIVATE
++            platform/guiriscos.cpp)
++        if(RISCOS_HOST_TEST)
++            # The Linux test build: the fake desktop's runner has main().
++            set_source_files_properties(platform/entrygui.cpp PROPERTIES
++                COMPILE_DEFINITIONS main=app_main)
++        endif()
+     elseif(USE_QT_GUI)
+         set_target_properties(solvespace PROPERTIES
+             OUTPUT_NAME solvespace-qt)
+diff --git a/src/graphicswin.cpp b/src/graphicswin.cpp
+index 7b070d6..9d2bd70 100644
+--- a/src/graphicswin.cpp
++++ b/src/graphicswin.cpp
+@@ -53,6 +53,9 @@ const MenuEntry Menu[] = {
+ { 1, N_("Export 3d &Wireframe..."),     Command::EXPORT_WIREFRAME, 0,       KN, mFile  },
+ { 1, N_("Export Triangle &Mesh..."),    Command::EXPORT_MESH,      0,       KN, mFile  },
+ { 1, N_("Export &Surfaces..."),         Command::EXPORT_SURFACES,  0,       KN, mFile  },
++#ifdef __riscos__
++{ 1, N_("S&lice..."),                   Command::SLICE,            0,       KN, mFile  },
++#endif
+ { 1, N_("Im&port..."),                  Command::IMPORT,           0,       KN, mFile  },
+ #ifndef __APPLE__
+ { 1,  NULL,                             Command::NONE,             0,       KN, NULL   },
+diff --git a/src/platform/gui.h b/src/platform/gui.h
+index 98ee0fa..c8ecdb8 100644
+--- a/src/platform/gui.h
++++ b/src/platform/gui.h
+@@ -404,6 +404,13 @@ FileDialogRef CreateSaveFileDialog(WindowRef parentWindow);
+ std::vector<Platform::Path> GetFontFiles();
+ void OpenInBrowser(const std::string &url);
+ 
++#ifdef __riscos__
++// File > Slice: the mesh is written to <Wimp$ScrapDir>.SolveSpace.<stem>/stl
++// and offered to the CuraSlice application.
++void SlicerPrepare();
++void SlicerSend(const std::string &stem);
++#endif
++
+ std::vector<std::string> InitGui(int argc, char **argv);
+ void RunGui();
+ void ExitGui();
+diff --git a/src/platform/platform.cpp b/src/platform/platform.cpp
+index a57ff5e..6ed6163 100644
+--- a/src/platform/platform.cpp
++++ b/src/platform/platform.cpp
+@@ -14,7 +14,6 @@
+ #include <algorithm>
+ #include <map>
+ 
+-#include <mimalloc.h>
+ 
+ #if defined(WIN32)
+ // Conversely, include Microsoft headers after solvespace.h to avoid clashes.
+@@ -536,6 +535,20 @@ static Platform::Path ResourcePath(const std::string &name) {
+     return Path::From("res/" + name);
+ }
+ 
++#elif defined(__riscos__)
++
++// The resources live in the application directory; !Run sets SolveSpace$Dir.
++// UnixLib turns this Unix-style path into <SolveSpace$Dir>.res.name.
++static Platform::Path ResourcePath(const std::string &name) {
++#if defined(RISCOS_HOST_TEST)
++    // The Linux test build (tests/host) reads them from $SOLVESPACE_DIR/res.
++    const char *dir = getenv("SOLVESPACE_DIR");
++    return Path::From(std::string(dir != NULL ? dir : ".") + "/res/" + name);
++#else
++    return Path::From("/<SolveSpace$Dir>/res/" + name);
++#endif
++}
++
+ #elif !defined(WIN32)
+ 
+ #    if defined(__linux__)
+diff --git a/src/platform/platformbase.cpp b/src/platform/platformbase.cpp
+index 6e3bb8a..b899367 100644
+--- a/src/platform/platformbase.cpp
++++ b/src/platform/platformbase.cpp
+@@ -1,7 +1,11 @@
+ #include <cstdarg>
+ #include <cstdio>
+ 
++#include <cstring>
++#include <cstdlib>
++#if !defined(__riscos__)
+ #include <mimalloc.h>
++#endif
+ 
+ #if defined(WIN32)
+ #   include <Windows.h>
+@@ -71,6 +75,59 @@ void DebugPrint(const char *fmt, ...) {
+ // Temporary arena.
+ //-----------------------------------------------------------------------------
+ 
++#if defined(__riscos__)
++
++// RISC OS: mimalloc wants mmap and friends that UnixLib doesn't offer in the
++// form it needs, so the temporary arena is a list of blocks from malloc, each
++// handed out from the front ("bump" allocation) and all released together.
++struct ArenaBlock {
++    ArenaBlock *next;
++    size_t      size;
++    size_t      used;
++    // The memory follows, 16-byte aligned.
++};
++
++static const size_t ARENA_HEADER = (sizeof(ArenaBlock) + 15) & ~(size_t)15;
++static const size_t ARENA_BLOCK  = 1024 * 1024;
++
++static ArenaBlock *TempArena = NULL;
++
++void *AllocTemporary(size_t size) {
++    size = (size + 15) & ~(size_t)15;
++    if(TempArena == NULL || TempArena->size - TempArena->used < size) {
++        size_t blockSize = size > ARENA_BLOCK - ARENA_HEADER ? size : ARENA_BLOCK - ARENA_HEADER;
++        ArenaBlock *block = (ArenaBlock *)malloc(ARENA_HEADER + blockSize);
++        ssassert(block != NULL, "out of memory");
++        block->size = blockSize;
++        block->used = 0;
++        if(TempArena != NULL && blockSize == size && TempArena->size - TempArena->used > 0) {
++            // An oversized request: keep filling the current block afterwards.
++            block->next = TempArena->next;
++            TempArena->next = block;
++            block->used = size;
++            void *big = (char *)block + ARENA_HEADER;
++            memset(big, 0, size);
++            return big;
++        }
++        block->next = TempArena;
++        TempArena = block;
++    }
++    void *ptr = (char *)TempArena + ARENA_HEADER + TempArena->used;
++    TempArena->used += size;
++    memset(ptr, 0, size);
++    return ptr;
++}
++
++void FreeAllTemporary() {
++    while(TempArena != NULL) {
++        ArenaBlock *next = TempArena->next;
++        free(TempArena);
++        TempArena = next;
++    }
++}
++
++#else
++
+ struct MimallocHeap {
+     mi_heap_t *heap = NULL;
+ 
+@@ -97,5 +154,7 @@ void FreeAllTemporary() {
+     std::swap(TempArena.heap, temp.heap);
+ }
+ 
++#endif
++
+ }
+ }
+diff --git a/src/render/gl3shader.h b/src/render/gl3shader.h
+index 19f7312..8a38a79 100644
+--- a/src/render/gl3shader.h
++++ b/src/render/gl3shader.h
+@@ -6,7 +6,7 @@
+ #ifndef SOLVESPACE_GL3SHADER_H
+ #define SOLVESPACE_GL3SHADER_H
+ 
+-#if defined(WIN32) || defined(__EMSCRIPTEN__)
++#if defined(WIN32) || defined(__EMSCRIPTEN__) || defined(__riscos__)
+ #   define GL_APICALL /*static linkage*/
+ #   define GL_GLEXT_PROTOTYPES
+ #   include <GLES2/gl2.h>
+diff --git a/src/solvespace.cpp b/src/solvespace.cpp
+index 494a172..2d46383 100644
+--- a/src/solvespace.cpp
++++ b/src/solvespace.cpp
+@@ -830,6 +830,25 @@ void SolveSpaceUI::MenuFile(Command id) {
+             break;
+         }
+ 
++#ifdef __riscos__
++        case Command::SLICE: {
++            // RISC OS: export the mesh as STL to the Scrap directory and hand
++            // it to the CuraSlice application.
++            std::string stem = SS.saveFile.IsEmpty() ? "" : SS.saveFile.FileStem();
++            for(char &c : stem) {
++                if(!isalnum((unsigned char)c) && c != '-' && c != '_') c = '_';
++            }
++            if(stem.empty()) stem = "untitled";
++            Platform::SlicerPrepare();
++            Platform::Path scrap =
++                Platform::Path::From("/<Wimp$ScrapDir>/SolveSpace/" + stem + ".stl");
++            RemoveFile(scrap);
++            SS.ExportMeshTo(scrap);
++            Platform::SlicerSend(stem);
++            break;
++        }
++#endif
++
+         case Command::EXPORT_SURFACES: {
+             Platform::FileDialogRef dialog = Platform::CreateSaveFileDialog(SS.GW.window);
+             dialog->AddFilters(Platform::SurfaceFileFilters);
+diff --git a/src/ui.h b/src/ui.h
+index fc7985e..68349d4 100644
+--- a/src/ui.h
++++ b/src/ui.h
+@@ -89,6 +89,7 @@ enum class Command : uint32_t {
+     SAVE_AS,
+     EXPORT_IMAGE,
+     EXPORT_MESH,
++    SLICE,
+     EXPORT_SURFACES,
+     EXPORT_VIEW,
+     EXPORT_SECTION,
