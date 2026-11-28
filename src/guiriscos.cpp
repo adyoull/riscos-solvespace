@@ -421,6 +421,7 @@ class MenuImplRiscos;
 static bool quitRequested = false;
 static int  modalDepth = 0;           // a file dialogue is open: the windows ignore input
 static int  iconBarIcon = -1;
+static bool gpuPresent = false;       // RISC3D is loaded: frames may go to the GPU
 
 static int  xEig = 1, yEig = 1;       // OS units per pixel, as shifts
 static int  screenWidth = 2560, screenHeight = 1440;       // OS units
@@ -718,6 +719,79 @@ static struct {
     int                 wheel = 0;
 } mouse;
 
+//-----------------------------------------------------------------------------
+// A writable icon that has just been given the caret
+//-----------------------------------------------------------------------------
+
+// The Wimp puts what is typed into a writable icon itself, at the caret, so a
+// box that opens holding the old value would have the new one added to its
+// end. While a field is "fresh" (nothing done to it since it opened) the
+// first characters typed replace the old text instead, as they do in
+// SolveSpace elsewhere; moving the caret or deleting first edits the old text.
+static struct {
+    bool        active = false;
+    int         window = 0, icon = 0;
+    char       *buffer = NULL;
+    size_t      size = 0;
+    std::string original;
+    size_t      keep = 0;           // this much of the start always stays
+} fresh;
+
+static void FreshStart(int window, int icon, char *buffer, size_t size, size_t keep) {
+    fresh.original = TextFromWimp(buffer, size);
+    fresh.active = fresh.original.size() > keep;
+    fresh.window = window;
+    fresh.icon   = icon;
+    fresh.buffer = buffer;
+    fresh.size   = size;
+    fresh.keep   = keep;
+}
+
+static void FreshStop(int window) {
+    if(fresh.window == window) fresh.active = false;
+}
+
+static void FreshCheck() {
+    if(!fresh.active) return;
+    int caret[6] = {};
+    _kernel_swi_regs r = {};
+    r.r[1] = Addr(caret);
+    if(Swi(Wimp_GetCaretPosition, &r) != NULL ||
+       caret[0] != fresh.window || caret[1] != fresh.icon) {
+        fresh.active = false;
+        return;
+    }
+    std::string text = TextFromWimp(fresh.buffer, fresh.size);
+    size_t was = fresh.original.size();
+    if(text == fresh.original) {
+        // Nothing typed yet. Once the caret has been moved, it's an edit.
+        if(caret[5] != (int)was) fresh.active = false;
+        return;
+    }
+    fresh.active = false;
+    if(text.size() <= was || text.compare(0, was, fresh.original) != 0 ||
+       caret[5] != (int)text.size()) {
+        return;
+    }
+    std::string typed = fresh.original.substr(0, fresh.keep) + text.substr(was);
+    CopyText(fresh.buffer, fresh.size, typed);
+
+    int state[4] = { fresh.window, fresh.icon, 0, 0 };
+    r.r[1] = Addr(state);
+    Swi(Wimp_SetIconState, &r);
+    r.r[0] = fresh.window;
+    r.r[1] = fresh.icon;
+    r.r[2] = -1;
+    r.r[3] = -1;
+    r.r[4] = -1;
+    r.r[5] = (int)typed.size();
+    Swi(Wimp_SetCaretPosition, &r);
+}
+
+class WindowImplRiscos;
+static void TooltipSet(WindowImplRiscos *owner, const std::string &text);
+static void TooltipHide();
+
 class WindowImplRiscos final : public Window {
 public:
     Kind        kind;
@@ -728,6 +802,7 @@ public:
     EGLSurface  surface = EGL_NO_SURFACE;
     EGLContext  context = EGL_NO_CONTEXT;
     bool        needsRender = false;
+    bool        changed = false;        // SolveSpace asked for this frame
     int         extraFrames = 0;        // frames still to draw after opening
     int         renderedWidth = 0, renderedHeight = 0;     // pixels
 
@@ -979,7 +1054,9 @@ public:
 
     void SetCursor(Cursor cursor) override {}
     void SetTooltip(const std::string &text, double x, double y,
-                    double width, double height) override {}
+                    double width, double height) override {
+        TooltipSet(this, text);
+    }
 
     //-------------------------------------------------------------------------
     // The editor overlay
@@ -991,6 +1068,7 @@ public:
             editorVisible = false;
         }
         if(editor != 0) {
+            FreshStop(editor);
             int block[1] = { editor };
             _kernel_swi_regs r = {};
             r.r[1] = Addr(block);
@@ -1059,6 +1137,7 @@ public:
         r.r[4] = -1;                            // work the position out from
         r.r[5] = (int)strlen(editorText);       // this index into the text
         Swi(Wimp_SetCaretPosition, &r);
+        FreshStart(editor, 0, editorText, sizeof(editorText), 0);
     }
 
     void HideEditor() override {
@@ -1143,16 +1222,24 @@ public:
     // Drawing
     //-------------------------------------------------------------------------
 
-    void Invalidate() override { needsRender = true; }
+    void Invalidate() override { needsRender = changed = true; }
 
     void Render() {
-        needsRender = false;
+        bool wasChanged = changed;
+        needsRender = changed = false;
         if(!visible || surface == EGL_NO_SURFACE || !onRender) return;
 
         if(!eglMakeCurrent(eglDisplay, surface, surface, context)) return;
         SurfaceSize(&renderedWidth, &renderedHeight);
         onRender();
         eglSwapBuffers(eglDisplay, surface);
+
+        // On the GPU, riscos-mesa (from 20.3.5-25) overlaps frames: a swap
+        // shows the frame before the one just drawn. That suits a game, but
+        // SolveSpace draws only when something changes, so its last frame
+        // would wait for the next change: the toolbar's highlight was a
+        // button behind. Draw the frame once more after each change.
+        if(wasChanged && gpuPresent) needsRender = true;
 
         // After the window changes size, the swap shows the frame just drawn
         // and then resizes the surface: draw again at the new size.
@@ -1380,6 +1467,119 @@ static WindowImplRiscos *MainWindow() {
         if(window->kind == Window::Kind::TOPLEVEL) return window;
     }
     return NULL;
+}
+
+//-----------------------------------------------------------------------------
+// Tool tips
+//-----------------------------------------------------------------------------
+
+// SolveSpace says what the pointer is over (a toolbar button, a button in
+// the Property Browser). When the pointer has rested there for a moment a
+// small window with the text opens below it; it goes when the pointer moves
+// on, at a click and at a key.
+static struct {
+    WindowImplRiscos *owner = NULL;
+    std::string       text;
+    unsigned          since = 0;
+    bool              dismissed = false;
+    int               handle = 0;
+    char              buffer[160];
+} tooltip;
+
+static const unsigned TOOLTIP_DELAY_CS = 60;
+
+static void TooltipHide() {
+    if(tooltip.handle == 0) return;
+    int block[1] = { tooltip.handle };
+    _kernel_swi_regs r = {};
+    r.r[1] = Addr(block);
+    Swi(Wimp_DeleteWindow, &r);
+    tooltip.handle = 0;
+}
+
+// A click or a key: put it away until the pointer is over something else.
+static void TooltipDismiss() {
+    TooltipHide();
+    tooltip.dismissed = true;
+}
+
+static void TooltipSet(WindowImplRiscos *owner, const std::string &text) {
+    if(text.empty()) {
+        if(tooltip.owner != owner) return;
+        TooltipHide();
+        tooltip.owner = NULL;
+        tooltip.text.clear();
+        return;
+    }
+    if(tooltip.owner == owner && tooltip.text == text) return;
+    TooltipHide();
+    tooltip.owner = owner;
+    tooltip.text  = text;
+    tooltip.since = NowCs();
+    tooltip.dismissed = false;
+}
+
+static void TooltipShow(int x, int y) {
+    std::string text = WimpText(tooltip.text);
+    for(char &c : text) {
+        if((unsigned char)c < 32) c = ' ';
+    }
+    CopyText(tooltip.buffer, sizeof(tooltip.buffer), text);
+
+    // Desktop text is 16 OS units a character. Below and right of the
+    // pointer, so the pointer isn't over it; kept on the screen.
+    int width  = (int)strlen(tooltip.buffer) * 16 + 32;
+    int height = 48;
+    int left = x + 16;
+    int top  = y - 64;
+    if(left + width > screenWidth) left = screenWidth - width;
+    if(left < 0) left = 0;
+    if(top - height < 0) top = y + 32 + height;
+
+    int block[22 + 8] = {};
+    block[0] = left;         block[1] = top - height;
+    block[2] = left + width; block[3] = top;
+    block[6] = -1;
+    block[7] = (int)0x80000012u;            // no furniture; the Wimp redraws it
+    block[8] = 7 | (2 << 8) | (7 << 16) | (12 << 24);       // black on cream
+    block[9] = 3 | (1 << 8) | (12 << 16);
+    block[10] = 0;           block[11] = -height;
+    block[12] = width;       block[13] = 0;
+    block[16] = 1;
+    block[21] = 1;
+    int *icon = &block[22];
+    icon[0] = 0;             icon[1] = -height;
+    icon[2] = width;         icon[3] = 0;
+    icon[4] = (int)0xC700013Du;             // text, border, centred, filled, indirected
+    icon[5] = Addr(tooltip.buffer);
+    icon[6] = -1;
+    icon[7] = sizeof(tooltip.buffer);
+
+    _kernel_swi_regs r = {};
+    r.r[1] = Addr(block);
+    if(Swi(Wimp_CreateWindow, &r) != NULL) return;
+    tooltip.handle = r.r[0];
+    int open[8] = { tooltip.handle, block[0], block[1], block[2], block[3], 0, 0, -1 };
+    r.r[1] = Addr(open);
+    Swi(Wimp_OpenWindow, &r);
+}
+
+// On null events, after the pointer has been followed.
+static void TooltipTick() {
+    if(tooltip.owner == NULL) return;
+    bool quiet = mouse.under == tooltip.owner && mouse.heldWindow == NULL &&
+                 modalDepth == 0 && !wimpMenu.open && !tooltip.owner->editorVisible;
+    if(!quiet) {
+        TooltipHide();
+        if(mouse.under != tooltip.owner) {
+            tooltip.owner = NULL;
+            tooltip.text.clear();
+        }
+        return;
+    }
+    if(tooltip.handle != 0 || tooltip.dismissed) return;
+    if((int)(NowCs() - tooltip.since) < (int)TOOLTIP_DELAY_CS) return;
+    TooltipShow(mouse.lastX, mouse.lastY);
 }
 
 // Follows the pointer on null events: movement, button releases, the Menu
@@ -1888,10 +2088,18 @@ public:
         CopyText(titleText, sizeof(titleText), WimpText(title));
         handle = OpenDialogueWindow(width, height, titleText, sizeof(titleText), icons,
                                     ICON_NAME, (int)strlen(nameText));
+        // Typing replaces the leaf name; the directory stays.
+        if(handle != 0) {
+            std::string name = TextFromWimp(nameText, sizeof(nameText));
+            size_t lastDot = name.rfind('.');
+            FreshStart(handle, ICON_NAME, nameText, sizeof(nameText),
+                       lastDot == std::string::npos ? 0 : lastDot + 1);
+        }
     }
 
     void Destroy() {
         if(handle != 0) {
+            FreshStop(handle);
             DeleteDialogueWindow(handle);
             handle = 0;
         }
@@ -1919,11 +2127,15 @@ public:
         }
         folder = riscosPath.substr(0, lastDot);
 
-        Platform::Path path = Platform::Path::From(UnixPathFromRiscos(riscosPath));
-        if(isSave && path.Extension().empty() && !CurrentExtension().empty()) {
-            path = path.WithExtension(CurrentExtension());
+        // A name typed without its extension gets the kind's. Only the leaf
+        // counts: the disc name can hold a dot of its own ("ePic.$").
+        std::string unixPath = UnixPathFromRiscos(riscosPath);
+        size_t slash = unixPath.rfind('/');
+        std::string leaf = slash == std::string::npos ? unixPath : unixPath.substr(slash + 1);
+        if(isSave && leaf.find('.') == std::string::npos && !CurrentExtension().empty()) {
+            unixPath += "." + CurrentExtension();
         }
-        filename = path;
+        filename = Platform::Path::From(unixPath);
         accepted = true;
         done = true;
     }
@@ -1956,6 +2168,7 @@ public:
             name = name.substr(0, slash);
         }
         if(!CurrentExtension().empty()) name += "/" + CurrentExtension();
+        FreshStop(handle);
         CopyText(nameText, sizeof(nameText), name);
         SetIconText(ICON_NAME);
     }
@@ -2195,9 +2408,12 @@ static void HandleMessage(int reason, int *message) {
 static void SlicerNotRunning(int *message);
 
 static void HandleEvent(int reason, int *block) {
+    FreshCheck();
+    if(reason == EV_CLICK || reason == EV_KEY) TooltipDismiss();
     switch(reason) {
         case EV_NULL:
             TrackPointer();
+            TooltipTick();
             break;
 
         case EV_REDRAW: {
@@ -2359,6 +2575,11 @@ static void StepEventLoop() {
         if(!wantNull || (int)(now + 2 - wake) < 0) wake = now + 2;
         wantNull = true;
     }
+    if(fresh.active) {
+        // Look at the field often: what is typed into it comes with no event.
+        if(!wantNull || (int)(now + 2 - wake) < 0) wake = now + 2;
+        wantNull = true;
+    }
     if(settingsImpl && settingsImpl->dirty) {
         if(!wantNull) wake = now + 200;
         wantNull = true;
@@ -2505,6 +2726,13 @@ std::vector<std::string> InitGui(int argc, char **argv) {
 
     ReadMode();
     InitEgl();
+
+    {
+        _kernel_swi_regs r = {};
+        r.r[0] = 18;                 // look a module up by name
+        r.r[1] = Addr("RISC3D");
+        gpuPresent = Swi(OS_Module, &r) == NULL;
+    }
 
     // The icon bar icon: !solvespace, from the application's !Sprites.
     int icon[9] = {};

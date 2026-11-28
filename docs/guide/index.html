@@ -54,7 +54,7 @@ pre code { background:none; padding:0; }
 <h1>SolveSpace User Guide</h1>
 <p>Designing parts in 3D on RISC OS</p>
 <p>Start here if you've never used a CAD program before. If you know SolveSpace from another computer, go straight to Chapter 3 and Part IV.</p>
-<span class="badge">SolveSpace 3.3 for RISC OS, test build 4</span>
+<span class="badge">SolveSpace 3.3 for RISC OS, test build 5</span>
 </div>
 </header>
 <main>
@@ -85,7 +85,7 @@ pre code { background:none; padding:0; }
 <p>If you're new to CAD, work through <a href="#part2">Part II</a> with the program open. It takes about ten minutes. The pictures are screenshots of SolveSpace on RISC OS 5 on a Raspberry Pi 4.</p>
 
 <h4>This is a test build</h4>
-<p>SolveSpace 3.3 for RISC OS, test build 4, has been used for simple parts on a Raspberry Pi 4. Everything in Part II has been done on that machine. A few things in this guide have so far only been tried on the developer's test system, not on a real RISC OS computer: moving the view with Adjust, zooming with the wheel, saving by dragging the file icon, opening a file (by dragging it in, or with the Open box), other languages, and drawing without a graphics driver. <b>Save your work often.</b></p>
+<p>SolveSpace 3.3 for RISC OS, test build 5, has been used for simple parts on a Raspberry Pi 4. Everything in Part II has been done on that machine. A few things in this guide have so far only been tried on the developer's test system, not on a real RISC OS computer: moving the view with Adjust, zooming with the wheel, saving by dragging the file icon, opening a file (by dragging it in, or with the Open box), other languages, and drawing without a graphics driver. <b>Save your work often.</b></p>
 
 <h4>What we assume you know</h4>
 <p>You should know the three mouse buttons (Select on the left, Menu in the middle, Adjust on the right), and how to drag a file to a Filer window. You don't need to know anything about CAD.</p>
@@ -111,20 +111,21 @@ pre code { background:none; padding:0; }
 <div class="box tech"><b class="label">TECHNICAL STUFF</b>This is SolveSpace's own code with a new layer underneath that talks to the RISC OS desktop. It draws with OpenGL ES through riscos-mesa. With RISC3D and a graphics driver loaded (V3DRender on a Raspberry Pi 4) the drawing is done by the graphics processor.</div>
 
 <h3 class="chapter" id="ch2"><span>2</span> Installing and starting</h3>
-<p>SolveSpace needs RISC OS 5 on an ARMv7 or later machine (a Raspberry Pi 2 or newer) with about 90 MB of memory free, and two modules that PackMan installs: <b>SharedUnixLibrary</b> (1.16 or later) and <b>ARMEABISupport</b>. It has been tested with <b>RISC3D</b> and V3DRender on a Raspberry Pi 4.</p>
+<p>SolveSpace needs RISC OS 5 on an ARMv7 or later machine (a Raspberry Pi 2 or newer) with about 90 MB of memory free, two modules that PackMan installs, <b>SharedUnixLibrary</b> (1.16 or later) and <b>ARMEABISupport</b>, and two sets of shared libraries in <code>!Boot.Resources</code>: <b>!SharedLibs</b> and <b>!MesaLibs</b> (20.3.5-24 or later, from riscos-mesa's releases). SolveSpace loads its OpenGL from !MesaLibs, as other programs built this way do, so they share one copy. It has been tested with <b>RISC3D</b> and V3DRender on a Raspberry Pi 4.</p>
 <ol class="steps">
 <li>Unzip the SolveSpace archive and copy <b>!SolveSpace</b> to where you keep your applications.</li>
 <li>Double-click <b>!SolveSpace</b>. After a few seconds two windows open, and its icon appears on the icon bar.</li>
 </ol>
 <figure><img src="images/windows.png" alt="SolveSpace's two windows"><figcaption>SolveSpace as it opens: the drawing on the left, with the toolbar down its edge, and the Property Browser on the right.</figcaption></figure>
-<figure><img src="images/iconbar.png" alt="The SolveSpace icon on the icon bar"><figcaption>SolveSpace's icon on the icon bar is the small set of coloured axes, left of the hand. It is faint in this version.</figcaption></figure>
+<figure><img src="images/iconbar.png" alt="The SolveSpace icon on the icon bar"><figcaption>SolveSpace's icon on the icon bar is the small set of coloured axes, left of the hand.</figcaption></figure>
 <p>Clicking the icon bar icon with Select brings the drawing window to the front. Clicking it with Menu gives a menu with <b>Quit</b>.</p>
-<div class="box rem"><b class="label">REMEMBER</b>If SolveSpace says it needs SharedUnixLibrary or ARMEABISupport, install that module with PackMan and start again.</div>
+<div class="box rem"><b class="label">REMEMBER</b>If SolveSpace says it needs SharedUnixLibrary or ARMEABISupport, install that module with PackMan and start again. If it says it needs !MesaLibs or !SharedLibs, put them in <code>!Boot.Resources</code>, restart the computer and start SolveSpace again.</div>
 
 <h3 class="chapter" id="ch3"><span>3</span> Finding your way round</h3>
 <p class="intro">Two windows, one menu, and a job for each mouse button.</p>
 <h4>The two windows</h4>
-<p>The <b>drawing window</b> is where the part is. Down its left edge is the <b>toolbar</b>: drawing tools at the top, constraints in the middle, ways of making solids below. The tools don't show their names in this version; the Sketch, Constrain and New Group menus list the same things by name.</p>
+<p>The <b>drawing window</b> is where the part is. Down its left edge is the <b>toolbar</b>: drawing tools at the top, constraints in the middle, ways of making solids below. Rest the pointer on a tool for a moment and a small label says what it does, with its keyboard shortcut. The Sketch, Constrain and New Group menus list the same things by name.</p>
+<figure><img src="images/tooltip.png" alt="A tool tip on the toolbar"><figcaption>The pointer resting on the rectangle tool: its name, and R, the key that does the same.</figcaption></figure>
 <p>The <b>Property Browser</b> is a window of text. It lists the groups in your part, and shows the details of whatever is selected. The blue words in it are links: click one to go there or to change that thing. <b>home</b>, at the top left, goes back to the list of groups.</p>
 <h4>The menu</h4>
 <p>RISC OS programs have no menu bar. Click <b>Menu</b> anywhere in the drawing window, without moving the mouse, and SolveSpace's main menu opens: File, Edit, View, New Group, Sketch, Constrain, Analyze and Help. The keys beside the entries are short cuts: <code>^S</code> means Ctrl+S, and an arrow before it means Shift as well.</p>
@@ -165,12 +166,12 @@ pre code { background:none; padding:0; }
 <ol class="steps">
 <li>Click one of the rectangle's lines with Select. It changes colour to show that it is selected.</li>
 <li>Press <kbd>D</kbd> (Distance / Diameter, on the Constrain menu). A dimension appears beside the line, with a box to type in.</li>
-<li>Press <kbd>Ctrl</kbd>+<kbd>U</kbd> to clear the box, type the length you want, 60 for example, and press <kbd>Return</kbd>.</li>
+<li>Type the length you want, 60 for example, and press <kbd>Return</kbd>. What you type replaces the length in the box.</li>
 </ol>
-<figure><img src="images/dimension-edit.png" alt="Typing a dimension"><figcaption>The box opens showing the length as drawn. Clear it with Ctrl+U and type the one you want.</figcaption></figure>
+<figure><img src="images/dimension-edit.png" alt="Typing a dimension"><figcaption>The box opens showing the length as drawn. Type the one you want.</figcaption></figure>
 <figure><img src="images/dimension.png" alt="The rectangle at its new size"><figcaption>With 60 typed and Return pressed, the rectangle is 60 mm wide.</figcaption></figure>
 <p>Do the same for one of the upright lines, and the rectangle has a size. To change a dimension later, double-click its number: the same box opens.</p>
-<div class="box rem"><b class="label">REMEMBER</b>Typing doesn't replace what is in the box, it adds to it: 60 typed after 80.00 would give 80.0060. <kbd>Ctrl</kbd>+<kbd>U</kbd> clears the box, as in any RISC OS writable field. Clicking outside the box, or pressing <kbd>Escape</kbd>, leaves the dimension as it was.</div>
+<div class="box rem"><b class="label">REMEMBER</b>The first thing you type replaces what is in the box. To alter the number instead, move the caret with the arrow keys or press <kbd>Delete</kbd> first: after that, typing goes in at the caret. Clicking outside the box, or pressing <kbd>Escape</kbd>, leaves the dimension as it was.</div>
 <div class="box tech"><b class="label">TECHNICAL STUFF</b>Dimensions are in millimetres unless you change the units on the View menu, under Dimension Units.</div>
 
 <h3 class="chapter" id="ch6"><span>6</span> Adding a hole</h3>
@@ -179,7 +180,7 @@ pre code { background:none; padding:0; }
 <li>Click inside the rectangle for the centre, move the pointer out, and click again to set how big the circle is.</li>
 <li>Press <kbd>Escape</kbd>.</li>
 </ol>
-<p>A closed shape inside another closed shape becomes a hole when the sketch is made solid. To give the circle an exact size, click it, press <kbd>D</kbd>, clear the box with <kbd>Ctrl</kbd>+<kbd>U</kbd> and type its diameter.</p>
+<p>A closed shape inside another closed shape becomes a hole when the sketch is made solid. To give the circle an exact size, click it, press <kbd>D</kbd> and type its diameter.</p>
 
 <h3 class="chapter" id="ch7"><span>7</span> Making it solid</h3>
 <ol class="steps">
@@ -198,7 +199,7 @@ pre code { background:none; padding:0; }
 <h4>Saving</h4>
 <ol class="steps">
 <li>Press <kbd>Ctrl</kbd>+<kbd>S</kbd>, or choose <b>File</b>, then <b>Save</b>. The first time, or with <b>Save As...</b> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>), a save box opens.</li>
-<li>Drag the file icon to a directory display. Or press <kbd>Ctrl</kbd>+<kbd>U</kbd> to clear the box, type a full file name and press <kbd>Return</kbd>.</li>
+<li>Drag the file icon to a directory display. Or type a name and press <kbd>Return</kbd>: when the box already shows a directory, what you type replaces only the name after the last full stop, and the file is saved in that directory. The first time, when the box shows only a name, type a full file name, such as <code>ADFS::HardDisc4.$.Parts.bracket</code>.</li>
 </ol>
 <figure><img src="images/save-box.png" alt="The save box"><figcaption>The save box. SolveSpace's own files end <code>/slvs</code>. Here it remembers the directory used last time; the first time it shows only a name.</figcaption></figure>
 <p>After the first save, Ctrl+S saves to the same file without asking.</p>
@@ -321,7 +322,7 @@ pre code { background:none; padding:0; }
 <tr><td>Help</td><td>Language, the website and manual, and About</td></tr>
 </table>
 
-<p class="small">SolveSpace is free software (GNU General Public License, version 3 or later) by Jonathan Westhues and its contributors. The RISC OS port is by Andrew Youll; its own files are under the MIT licence. This guide is for SolveSpace 3.3 for RISC OS, test build 4. The screenshots were taken on RISC OS 5 on a Raspberry Pi 4 with RISC3D and V3DRender.</p>
+<p class="small">SolveSpace is free software (GNU General Public License, version 3 or later) by Jonathan Westhues and its contributors. The RISC OS port is by Andrew Youll; its own files are under the MIT licence. This guide is for SolveSpace 3.3 for RISC OS, test build 5. The screenshots were taken on RISC OS 5 on a Raspberry Pi 4 with RISC3D and V3DRender.</p>
 </main>
 </body>
 </html>

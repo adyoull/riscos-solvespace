@@ -40,10 +40,27 @@ else
     cp "$HERE/src/guiriscos.cpp" "$HERE/src/riscos_compat.h" "$S/src/platform/"
 fi
 
-B=$WORK/build-riscos
-[ -f "$B/build.ninja" ] || cmake -S "$S" -B "$B" -G Ninja \
-    -DCMAKE_TOOLCHAIN_FILE="$RCD_DIR/cmake/riscos.cmake" -DCMAKE_BUILD_TYPE=Release \
-    -DENABLE_CLI=OFF -DENABLE_TESTS=OFF -DENABLE_OPENMP=OFF \
-    -DEIGEN3_INCLUDE_DIRS="$EIGEN_DIR" -DGIT_COMMIT_HASH="$SOLVESPACE_COMMIT"
+# MIXED=1 (the default): a "mixed" program, which loads OpenGL from
+# !MesaLibs (riscos-crossdev's docs/MIXED.md). MIXED=0: everything linked in.
+MIXED=${MIXED:-1}; export MIXED
+B=$WORK/build-riscos$([ "$MIXED" = 1 ] && echo -mixed)
+configure() {
+    cmake -S "$S" -B "$B" -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE="$RCD_DIR/cmake/riscos.cmake" -DCMAKE_BUILD_TYPE=Release \
+        -DENABLE_CLI=OFF -DENABLE_TESTS=OFF -DENABLE_OPENMP=OFF \
+        -DEIGEN3_INCLUDE_DIRS="$EIGEN_DIR" -DGIT_COMMIT_HASH="$SOLVESPACE_COMMIT" "$@"
+}
+if [ ! -f "$B/build.ninja" ]; then
+    # Configured static first: the linker crashes on CMake's compiler tests
+    # when they are linked -rdynamic with no shared library.
+    configure
+    if [ "$MIXED" = 1 ]; then
+        STUBS=$("$RISCOS_TOOLCHAIN/bin/arm-riscos-gnueabihf-gcc" -print-file-name=mixed-stubs)
+        SHARED=$RISCOS_DEVKIT/lib/shared
+        configure "-DCMAKE_EXE_LINKER_FLAGS=-rdynamic -Wl,-rpath-link=$STUBS -L$SHARED" \
+            -DRISCOS_EGL_LIBRARY="$SHARED/libEGL.so" -DRISCOS_OSMESA_LIBRARY="$SHARED/libOSMesa.so" \
+            -DRISCOS_MESAGPU_LIBRARY="$SHARED/libMesaGPU.so"
+    fi
+fi
 ninja -C "$B" solvespace
 "$HERE/package.sh" "$B" "$S" "$V"

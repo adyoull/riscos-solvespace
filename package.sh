@@ -11,13 +11,24 @@ APP="$OUT/!SolveSpace"
 rm -rf "$APP" "$OUT/SolveSpace-$V.zip"
 mkdir -p "$APP/Licences"
 
-# The program: checked, stripped, then made an Absolute (AIF) file.
+# The program: checked and stripped. Mixed (the default), it stays an ELF
+# file that !SharedLibs runs, and loads OpenGL from !MesaLibs; with MIXED=0
+# everything is linked in and it's made an Absolute (AIF) file.
+MIXED=${MIXED:-1}
 "$RCD_DIR/checks/check-all.sh" "$B/bin/solvespace"
-"$RISCOS_TOOLCHAIN/bin/arm-riscos-gnueabihf-strip" -o "$OUT/solvespace.stripped" "$B/bin/solvespace"
-"$RISCOS_TOOLCHAIN/bin/elf2aif" -e "$OUT/solvespace.stripped" "$APP/!RunImage,ff8"
-rm "$OUT/solvespace.stripped"
+if [ "$MIXED" = 1 ]; then
+    "$RCD_DIR/checks/check-mixed-package.sh" "$B/bin/solvespace" "$RISCOS_DEVKIT/riscos/!MesaLibs/lib"
+    PROG="$APP/solvespace,e1f"
+    "$RISCOS_TOOLCHAIN/bin/arm-riscos-gnueabihf-strip" -o "$PROG" "$B/bin/solvespace"
+else
+    PROG="$APP/!RunImage,ff8"
+    "$RISCOS_TOOLCHAIN/bin/arm-riscos-gnueabihf-strip" -o "$OUT/solvespace.stripped" "$B/bin/solvespace"
+    "$RISCOS_TOOLCHAIN/bin/elf2aif" -e "$OUT/solvespace.stripped" "$PROG"
+    rm "$OUT/solvespace.stripped"
+fi
 
 cp "$HERE/app/!SolveSpace/!Run,feb" "$HERE/app/!SolveSpace/!Boot,feb" "$HERE/app/!SolveSpace/!Help,fff" "$APP/"
+[ "$MIXED" = 1 ] || cp "$HERE/app/Run-static,feb" "$APP/!Run,feb"
 # Sprite names hold 12 characters, so the small one is "sm!solvespac".
 python3 "$RCD_DIR/package/png2sprite.py" "$APP/!Sprites,ff9" \
     '!solvespace='"$HERE/app/icon-34.png" 'sm!solvespac='"$HERE/app/icon-17.png"
@@ -41,7 +52,7 @@ cp "$S/extlib/libdxfrw/COPYING" "$APP/Licences/libdxfrw,fff" 2>/dev/null || true
 cp "$HERE/LICENSE" "$APP/Licences/RISCOS-port,fff"
 
 # The WimpSlot in !Run must hold the whole program.
-need=$(( ($(stat -c %s "$APP/!RunImage,ff8") + $("$RISCOS_TOOLCHAIN/bin/arm-riscos-gnueabihf-size" "$B/bin/solvespace" | awk 'NR==2 {print $3}')) / 1024 + 512 ))
+need=$(( ($(stat -c %s "$PROG") + $("$RISCOS_TOOLCHAIN/bin/arm-riscos-gnueabihf-size" "$B/bin/solvespace" | awk 'NR==2 {print $3}')) / 1024 + 512 ))
 slot=$(sed -n 's/^WimpSlot -min \([0-9]*\)K.*/\1/p' "$APP/!Run,feb")
 if [ "$slot" -lt "$need" ]; then
     echo "!Run's WimpSlot (${slot}K) is too small: the program needs ${need}K" >&2

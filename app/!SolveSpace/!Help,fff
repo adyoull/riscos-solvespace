@@ -12,7 +12,9 @@ ES 2 through riscos-mesa: on the GPU where !RISC3D has a driver for it,
 otherwise in software (slower, especially with big models).
 
 It needs RISC OS 5 on an ARMv7 or later machine (Raspberry Pi 2, 3, 4...),
-and the SharedUnixLibrary and ARMEABISupport modules from PackMan.
+the SharedUnixLibrary and ARMEABISupport modules from PackMan, and
+!SharedLibs and !MesaLibs (20.3.5-24 or later) in !Boot.Resources:
+SolveSpace loads its OpenGL from !MesaLibs.
 
 Using it on RISC OS
 -------------------
@@ -34,7 +36,12 @@ browser has the input focus (click in it). The menus show them: ^ is Ctrl
 and the up arrow is Shift.
 
 Typing a value (a dimension, a name) opens a small box where the value is:
-Return accepts it; Escape, or a click elsewhere, leaves it unchanged.
+Return accepts it; Escape, or a click elsewhere, leaves it unchanged. What
+you type replaces the old value; to alter it instead, move the caret or
+press Delete first. In a save box, typing replaces the file's name and
+keeps the directory.
+
+Rest the pointer on a toolbar button to see what it does.
 
 Saving and exporting open a save box. Drag the file icon to a directory
 display, or type a full file name and click Save. When there is more than
@@ -58,7 +65,7 @@ Choices are kept in Choices:SolveSpace.Settings. If something goes wrong,
 TrueType fonts for text in sketches are looked for in the application's
 res.fonts directory and in the directory named by SolveSpace$Fonts.
 
-Not on RISC OS (yet): full screen, tooltips, 3D mouse (SpaceNavigator)
+Not on RISC OS (yet): full screen, 3D mouse (SpaceNavigator)
 support, the command-line interface, and files opening by double-click.
 
 Licence
@@ -66,5 +73,5 @@ Licence
 
 SolveSpace is free software under the GNU General Public License, version
 3 or later: see COPYING. The RISC OS port's own files are under the MIT
-licence. The program includes Mesa, UnixLib, libpng, FreeType, zlib and
-others; their licences are in the Licences directory.
+licence. The program includes UnixLib, libpng, FreeType, zlib and others;
+their licences are in the Licences directory.

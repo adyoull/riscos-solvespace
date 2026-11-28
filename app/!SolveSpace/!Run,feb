@@ -1,15 +1,27 @@
 | !Run for !SolveSpace, the parametric 2D/3D CAD program, for RISC OS.
-| !RunImage is a UnixLib program converted to Absolute (AIF), so it needs
-| SharedUnixLibrary and ARMEABISupport (both from PackMan), not !SharedLibs.
+| The program is "mixed": UnixLib is linked in, and it loads OpenGL from
+| !MesaLibs through !SharedLibs. It needs SharedUnixLibrary and
+| ARMEABISupport (both from PackMan), and !SharedLibs and !MesaLibs in
+| !Boot.Resources.
 Set SolveSpace$Dir <Obey$Dir>
 IconSprites <SolveSpace$Dir>.!Sprites
 RMEnsure SharedUnixLibrary 1.16 IfThere System:Modules.SharedULib Then RMLoad System:Modules.SharedULib
 RMEnsure SharedUnixLibrary 1.16 Error SolveSpace needs SharedUnixLibrary 1.16 or later. Install it with PackMan.
 RMEnsure ARMEABISupport 0 IfThere System:Modules.ARMEABISupport Then RMLoad System:Modules.ARMEABISupport
 RMEnsure ARMEABISupport 0 Error SolveSpace needs the ARMEABISupport module. Install it with PackMan.
-| The OpenGL libraries inside the program can use threads.
+| The shared libraries: !MesaLibs puts the loader mixed programs need into
+| !SharedLibs when it boots, if it's missing.
+If "<SharedLibs$Dir>" = "" Then IfThere Boot:Resources.!SharedLibs.!Boot Then Run Boot:Resources.!SharedLibs.!Boot
+If "<MesaLibs$Dir>" = "" Then IfThere Boot:Resources.!MesaLibs.!Boot Then Run Boot:Resources.!MesaLibs.!Boot
+If "<MesaLibs$Dir>" = "" Then Error SolveSpace needs !MesaLibs (20.3.5-24 or later) in !Boot.Resources
+Unset SolveSpace$SO2
+IfThere SharedLibs:lib.ld-riscos-eabihf/so Then Set SolveSpace$SO2 1
+If "<SolveSpace$SO2>" = "" Then Error SolveSpace needs !SharedLibs in !Boot.Resources, with the loader that !MesaLibs 20.3.5-24 or later adds to it
+Unset SolveSpace$SO2
+Set solvespace$LD$Env "LD_LIBRARY_PATH=/MesaLibs:"
+| The OpenGL libraries can use threads.
 RMEnsure PThreadTicker 0.03 RMLoad <SolveSpace$Dir>.PThrTicker
 | The slot has to hold the whole program; its working memory is in a
-| dynamic area.
-WimpSlot -min 36864K -max 36864K
-Run <SolveSpace$Dir>.!RunImage %*0
+| dynamic area, and the libraries are in !SharedLibs' own.
+WimpSlot -min 8192K -max 8192K
+Run <SolveSpace$Dir>.solvespace %*0

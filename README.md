@@ -6,7 +6,7 @@ with [riscos-crossdev](https://github.com/adyoull/riscos-crossdev) and drawn
 with OpenGL ES 2 through [riscos-mesa](https://github.com/adyoull/riscos-mesa).
 RISC3D decides at run time whether that is the GPU or software.
 
-**State: test build 4 (28 Nov 2026). It runs on a Raspberry Pi 4 under RISC OS
+**State: test build 5 (28 Nov 2026). It runs on a Raspberry Pi 4 under RISC OS
 5 with RISC3D's V3DRender driver (the GPU):** drawing, the menus, shortcuts,
 the message and save boxes, saving a /slvs file and exporting an STL were
 all checked there, driven remotely. See "Tested on the Pi" below.
@@ -50,9 +50,17 @@ On a Raspberry Pi 4 (RISC OS 5, RISC3D with V3DRender):
     ./build.sh                        # -> dist/SolveSpace-<VERSION>.zip
 
 It needs Eigen 3's headers (`EIGEN_DIR`, default `/usr/include/eigen3`).
-The program is static, about 33 MB, most of it Mesa: the software renderer
-and the Pi 4 GPU driver (`libMesaGPU`). `-DRISCOS_NO_GPU=ON` leaves the GPU
-driver out (about 15 MB less; software only on a Pi 4 under native RISC OS).
+From test 5 the program is "mixed" (riscos-crossdev's `docs/MIXED.md`):
+UnixLib and libstdc++ are linked in, and libEGL, libOSMesa and libMesaGPU
+are loaded from `!MesaLibs` through `!SharedLibs`. It is a 6.4 MB ELF file
+(`!SolveSpace.solvespace`), and users need `!SharedLibs` and `!MesaLibs`
+(20.3.5-24 or later) in `!Boot.Resources`.
+
+`MIXED=0 ./build.sh` makes the static program of tests 1 to 4 instead: an
+Absolute file of about 33 MB with Mesa inside, which needs neither
+(`app/Run-static,feb` is its `!Run`). There, `-DRISCOS_NO_GPU=ON` leaves the
+GPU driver out (about 15 MB less; software only on a Pi 4 under native
+RISC OS).
 
 ## How it behaves on the desktop
 
@@ -94,6 +102,26 @@ try did nothing: the unclaimed message only comes back to a task that
 lists `Message_DataOpen` at `Wimp_Initialise`. Not tried: the error box
 when CuraSlice hasn't been seen, an empty mesh, a saved file's name.
 
+## Test 5: mixed, tool tips, typing, the icon (28 Nov 2026, on the Pi)
+
+- **Mixed program** (above). On the Pi with !MesaLibs 20.3.5-25: starts and
+  draws; the task takes about 53 MB (the static one about 90 MB).
+- **Tool tips:** a small window under the pointer after about half a second
+  on a toolbar button or a Property Browser button. Seen on the Pi.
+- **Typing replaces the old value** in the editor box and the save box's
+  name (there the directory stays). The Wimp puts typed characters into a
+  writable icon without telling the task, so the field is watched until its
+  first change. On the Pi: 45 typed over 60.00 gave 45.00; Left then 1 gave
+  45.01; `t5ext` typed over `...CAD.untitled/slvs` saved `...CAD.t5ext/slvs`.
+- **A typed save name without an extension** now gets one: the dot in a
+  disc name ("ePic.$") was being taken for an extension.
+- **The icon** is redrawn with solid pixels on a white tile.
+- **Frames on the GPU:** riscos-mesa 20.3.5-25 shows each frame one swap
+  late (overlapped frames), so after a single change the toolbar highlight
+  was a button behind. With RISC3D loaded SolveSpace now draws each changed
+  frame twice. Seen fixed on the Pi. riscos-mesa has been asked for a way
+  for such a program to show its last frame.
+
 ## Not yet tested
 
 - Adjust (pan, context menu) and the wheel on the Pi (they work in the
@@ -105,13 +133,15 @@ when CuraSlice hasn't been seen, an empty mesh, a saved file's name.
 - Help > Language.
 - Software rendering (`RISC3D$Disable`), RISC OS on Linux, EX0 EY0 modes on
   real hardware, large models.
-- The icon is a scaled-down line drawing and is hard to see on the icon bar.
+- Typing in the Open box; the save box's kind-of-file line after typing.
+- The mixed program with !MesaLibs 20.3.5-24, and on a machine without
+  !MesaLibs (the error box).
 
 ## Known gaps
 
 - Saved files keep the filetype UnixLib gives them; there is no SolveSpace
   filetype, so files don't open by double-click.
-- No tooltips, full screen, 3D mouse support or command-line interface.
+- No full screen, 3D mouse support or command-line interface.
 - A save into another application (rather than a directory display) is
   refused.
 - Menu titles are cut at 12 characters.
