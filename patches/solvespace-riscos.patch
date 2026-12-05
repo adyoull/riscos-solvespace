@@ -124,7 +124,7 @@ index f69bce3..1031d71 100644
      add_definitions(
          -D_CRT_SECURE_NO_DEPRECATE
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 9574a5b..cf7bd7a 100644
+index 9574a5b..739960e 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -103,6 +103,7 @@ VERSION_GIT_HASH=${solvespace_GIT_HASH}\n\
@@ -135,7 +135,19 @@ index 9574a5b..cf7bd7a 100644
          platform/guiwin.cpp
          platform/guigtk.cpp
          platform/guimac.mm
-@@ -382,6 +383,14 @@ if(ENABLE_GUI)
+@@ -170,6 +171,11 @@ if(ENABLE_GUI OR ENABLE_CLI)
+     target_include_directories(solvespace-core PUBLIC
+         ${CMAKE_CURRENT_SOURCE_DIR}
+         ${CMAKE_CURRENT_BINARY_DIR})
++    if(RISCOS)
++        # Linking STEP files, through the StepConv program.
++        target_sources(solvespace-core PRIVATE importstep.cpp)
++    endif()
++
+     target_link_libraries(solvespace-core PRIVATE slvs-solver)
+     target_link_libraries(solvespace-core PUBLIC slvs_deps)
+ 
+@@ -382,6 +388,14 @@ if(ENABLE_GUI)
                      ${EXECUTABLE_OUTPUT_PATH}/filemanagerui.js
              COMMENT "Copying UI script filemanagerui.sj"
              VERBATIM)
@@ -150,6 +162,32 @@ index 9574a5b..cf7bd7a 100644
      elseif(USE_QT_GUI)
          set_target_properties(solvespace PROPERTIES
              OUTPUT_NAME solvespace-qt)
+diff --git a/src/file.cpp b/src/file.cpp
+index bff4412..ef0ffff 100644
+--- a/src/file.cpp
++++ b/src/file.cpp
+@@ -755,6 +755,9 @@ void SolveSpaceUI::UpgradeLegacyData() {
+ // Whether the file is a SolveSpace sketch, rather than a mesh or a board
+ static bool IsSketchFile(const Platform::Path &filename) {
+     std::string ext = filename.Extension();
++#if defined(__riscos__)
++    if(IsStepFile(filename)) return false;
++#endif
+     return !(ext == "emn" || ext == "EMN" || ext == "stl" || ext == "STL");
+ }
+ 
+@@ -769,6 +772,11 @@ bool SolveSpaceUI::LoadEntitiesFromFile(const Platform::Path &filename, EntityLi
+         return LinkStl(filename, le, m, sh);    
+     } else if(strcmp(filename.Extension().c_str(), "STL")==0) {
+         return LinkStl(filename, le, m, sh);    
++#if defined(__riscos__)
++    // RISC OS: a STEP file, through the StepConv program (importstep.cpp).
++    } else if(IsStepFile(filename)) {
++        return LinkStep(filename, le, m, sh);
++#endif
+     } else {
+         // Generate the linked sketch; if that can't be done, use what was
+         // saved in its file when it was last generated.
 diff --git a/src/graphicswin.cpp b/src/graphicswin.cpp
 index 7b070d6..9d2bd70 100644
 --- a/src/graphicswin.cpp
@@ -164,6 +202,164 @@ index 7b070d6..9d2bd70 100644
  { 1, N_("Im&port..."),                  Command::IMPORT,           0,       KN, mFile  },
  #ifndef __APPLE__
  { 1,  NULL,                             Command::NONE,             0,       KN, NULL   },
+diff --git a/src/groupmesh.cpp b/src/groupmesh.cpp
+index 4498699..7e41e89 100644
+--- a/src/groupmesh.cpp
++++ b/src/groupmesh.cpp
+@@ -210,6 +210,49 @@ void Group::GenerateForBoolean(T *prevs, T *thiss, T *outs, Group::CombineAs how
+     }
+ }
+ 
++#if defined(__riscos__)
++// RISC OS port. The triangles of a part linked from a STEP file, as the
++// converter (OpenCASCADE) made them, placed as the group places the part.
++// When a Boolean has to be done on meshes, these are used for the part
++// rather than SolveSpace's own triangulation of its surfaces: that one has
++// slivers that cross each other, and the mesh Boolean then leaves cracks.
++static bool StepPartMesh(Group *g, Sketch *sketch, SMesh *into) {
++    if(g->type != Group::Type::LINKED || !IsStepFile(g->linkFile)) return false;
++    SMesh *from = StepConverterMesh(g->linkFile);
++    if(from == NULL) return false;
++    Vector offset = {
++        sketch->GetParam(g->h.param(0))->val,
++        sketch->GetParam(g->h.param(1))->val,
++        sketch->GetParam(g->h.param(2))->val };
++    Quaternion q = {
++        sketch->GetParam(g->h.param(3))->val,
++        sketch->GetParam(g->h.param(4))->val,
++        sketch->GetParam(g->h.param(5))->val,
++        sketch->GetParam(g->h.param(6))->val };
++    SMesh placed = {};
++    placed.MakeFromTransformationOf(from, offset, q, g->scale);
++    placed.RemapFaces(g, 0);
++    into->MakeFromCopyOf(&placed);
++    placed.Clear();
++    return true;
++}
++
++// The same for the solid so far, where all of it is one such part.
++static bool StepPartMeshOfRunning(Group *upTo, Sketch *sketch, SMesh *into) {
++    if(upTo == NULL || upTo->runningShell.surface.IsEmpty() || !upTo->runningMesh.IsEmpty()) return false;
++    Group *only = NULL;
++    for(hGroup hg : sketch->groupOrder) {
++        Group *g = sketch->GetGroup(hg);
++        if(!g->thisShell.surface.IsEmpty() || !g->thisMesh.IsEmpty()) {
++            if(only != NULL) return false;
++            only = g;
++        }
++        if(g->h == upTo->h) break;
++    }
++    return only != NULL && StepPartMesh(only, sketch, into);
++}
++#endif
++
+ bool Group::GenerateShellAndMesh(Sketch *sketch) {
+     bool prevBooleanFailed = booleanFailed;
+     bool booleanChanged = false;
+@@ -417,18 +460,68 @@ bool Group::GenerateShellAndMesh(Sketch *sketch) {
+         // screen for this group, so say if that has changed.
+         booleanFailed = runningShell.booleanFailed;
+         booleanChanged = (booleanFailed != prevBooleanFailed);
++#if defined(__riscos__)
++        // SolveSpace's exact Booleans often go wrong on the spline surfaces
++        // of a part made in another program: sometimes they say so, and
++        // sometimes they just leave holes. Where the solid so far holds a
++        // part linked from a STEP file, the result is checked (does it
++        // triangulate into a closed solid?), and if not the Boolean is done
++        // again with triangle meshes, rather than leaving the user to find
++        // the tick box.
++        if(!keepExact && srcg->meshCombine != CombineAs::ASSEMBLE && !thisShell.surface.IsEmpty() &&
++           !prevs->surface.IsEmpty()) {
++            bool stepPart = false;
++            for(hGroup hg : sketch->groupOrder) {
++                Group *g = sketch->GetGroup(hg);
++                if(g->type == Type::LINKED && IsStepFile(g->linkFile)) stepPart = true;
++                if(g->h == h) break;
++            }
++            if(stepPart && (booleanFailed || !StepShellIsClosed(&runningShell))) {
++                if(getenv("SOLVESPACE_STEPDEBUG")) {
++                    SMesh dm = {};
++                    runningShell.TriangulateInto(&dm);
++                    fprintf(stderr, "group %s: exact Boolean no good (failed %d): %d triangles, volume %g\n",
++                            name.c_str(), (int)booleanFailed, dm.l.n, fabs(dm.CalculateVolume()));
++                    dm.Clear();
++                }
++                forceToMesh = true;
++                meshAfterFailedBoolean = true;
++                booleanFailed = prevBooleanFailed;
++                GenerateShellAndMesh(sketch);
++                if(getenv("SOLVESPACE_STEPDEBUG")) {
++                    fprintf(stderr, "group %s: as meshes: %d triangles, volume %g, closed %d\n",
++                            name.c_str(), runningMesh.l.n, fabs(runningMesh.CalculateVolume()),
++                            (int)StepMeshIsClosed(&runningMesh));
++                }
++                return true;
++            }
++        }
++#endif
+     } else {
+         SMesh prevm, thism;
+         prevm = {};
+         thism = {};
+ 
+         prevm.MakeFromCopyOf(&(prevg->runningMesh));
++#if defined(__riscos__)
++        if(!StepPartMeshOfRunning(prevg, sketch, &prevm))
++#endif
+         prevg->runningShell.TriangulateInto(&prevm);
+ 
+         thism.MakeFromCopyOf(&thisMesh);
++#if defined(__riscos__)
++        if(thisShell.surface.IsEmpty() || !StepPartMesh(this, sketch, &thism))
++#endif
+         thisShell.TriangulateInto(&thism);
+ 
+         SMesh outm = {};
++#if defined(__riscos__)
++        if(getenv("SOLVESPACE_STEPDEBUG")) {
++            fprintf(stderr, "group %s: mesh Boolean of\n", name.c_str());
++            StepMeshIsClosed(&prevm);
++            StepMeshIsClosed(&thism);
++        }
++#endif
+         GenerateForBoolean<SMesh>(&prevm, &thism, &outm, srcg->meshCombine);
+ 
+         // Remove degenerate triangles; if we don't, they'll get split in SnapToMesh
+@@ -445,6 +538,12 @@ bool Group::GenerateShellAndMesh(Sketch *sketch) {
+             runningMesh.MakeFromCopyOf(&outm);
+         }
+ 
++#if defined(__riscos__)
++        if(getenv("SOLVESPACE_STEPDEBUG")) {
++            fprintf(stderr, "group %s: gives, volume %g\n", name.c_str(), fabs(runningMesh.CalculateVolume()));
++            StepMeshIsClosed(&runningMesh);
++        }
++#endif
+         outm.Clear();
+         thism.Clear();
+         prevm.Clear();
+diff --git a/src/platform/gui.cpp b/src/platform/gui.cpp
+index 0c9637f..cb0c054 100644
+--- a/src/platform/gui.cpp
++++ b/src/platform/gui.cpp
+@@ -86,10 +86,17 @@ std::vector<FileFilter> SolveSpaceModelFileFilters = {
+ };
+ 
+ std::vector<FileFilter> SolveSpaceLinkFileFilters = {
++#if defined(__riscos__)
++    { CN_("file-type", "ALL"), { "slvs", "emn", "stl", "step", "stp" } },
++#else
+     { CN_("file-type", "ALL"), { "slvs", "emn", "stl" } },
++#endif
+     { CN_("file-type", "SolveSpace models"), { "slvs" } },
+     { CN_("file-type", "IDF circuit board"), { "emn" } },
+     { CN_("file-type", "STL triangle mesh"), { "stl" } },
++#if defined(__riscos__)
++    { CN_("file-type", "STEP file"), { "step", "stp" } },
++#endif
+ };
+ 
+ std::vector<FileFilter> RasterFileFilters = {
 diff --git a/src/platform/gui.h b/src/platform/gui.h
 index 98ee0fa..c8ecdb8 100644
 --- a/src/platform/gui.h
@@ -312,6 +508,26 @@ index 19f7312..8a38a79 100644
  #   define GL_APICALL /*static linkage*/
  #   define GL_GLEXT_PROTOTYPES
  #   include <GLES2/gl2.h>
+diff --git a/src/sketch.h b/src/sketch.h
+index 5876867..0317582 100644
+--- a/src/sketch.h
++++ b/src/sketch.h
+@@ -300,6 +300,15 @@ public:
+     CombineAs meshCombine;
+ 
+     bool forceToMesh;
++#if defined(__riscos__)
++    // RISC OS port: a Boolean on a part linked from a STEP file that fails
++    // with exact surfaces is done again as triangle meshes, and forceToMesh
++    // ticked (meshAfterFailedBoolean says that is why, for the text window).
++    // Not if the user has unticked it himself for this group (keepExact).
++    // Neither is saved.
++    bool meshAfterFailedBoolean;
++    bool keepExact;
++#endif
+ 
+     EntityMap remap;
+ 
 diff --git a/src/solvespace.cpp b/src/solvespace.cpp
 index 494a172..2d46383 100644
 --- a/src/solvespace.cpp
@@ -342,6 +558,105 @@ index 494a172..2d46383 100644
          case Command::EXPORT_SURFACES: {
              Platform::FileDialogRef dialog = Platform::CreateSaveFileDialog(SS.GW.window);
              dialog->AddFilters(Platform::SurfaceFileFilters);
+diff --git a/src/solvespace.h b/src/solvespace.h
+index b91f81b..28a2e8f 100644
+--- a/src/solvespace.h
++++ b/src/solvespace.h
+@@ -889,6 +889,12 @@ void ImportDxf(const Platform::Path &file);
+ void ImportDwg(const Platform::Path &file);
+ bool LinkIDF(const Platform::Path &filename, EntityList *le, SMesh *m, SShell *sh);
+ bool LinkStl(const Platform::Path &filename, EntityList *le, SMesh *m, SShell *sh);
++bool LinkStep(const Platform::Path &filename, EntityList *le, SMesh *m, SShell *sh);
++bool IsStepFile(const Platform::Path &filename);
++bool StepShellIsClosed(SShell *shell);
++bool StepMeshIsClosed(SMesh *mesh);
++SMesh *StepConverterMesh(const Platform::Path &filename);
++int StepSelfCheck(const char *convertedPath);
+ 
+ extern SolveSpaceUI SS;
+ extern Sketch SK;
+diff --git a/src/srf/surface.cpp b/src/srf/surface.cpp
+index 8a179a1..6dd51cd 100644
+--- a/src/srf/surface.cpp
++++ b/src/srf/surface.cpp
+@@ -515,6 +515,29 @@ void SSurface::TriangulateInto(SShell *shell, SMesh *sm) {
+ 
+     MakeEdgesInto(shell, &el, MakeAs::UV);
+ 
++    // Where each point of the trim curves really is. A corner of a triangle
++    // that is one of those points goes there, not to where the surface is
++    // at its (u, v): the two are the same for a curve that lies in the
++    // surface, but a curve from a linked STEP file may be a little off it,
++    // and then the surfaces either side would put the same point in two
++    // places and the mesh would have a crack along the curve.
++    std::map<std::pair<double, double>, Vector> onCurve;
++    {
++        SEdgeList elXyz = {};
++        MakeEdgesInto(shell, &elXyz, MakeAs::XYZ);
++        if(elXyz.l.n == el.l.n) {
++            for(int k = 0; k < el.l.n; k++) {
++                onCurve[std::make_pair(el.l[k].a.x, el.l[k].a.y)] = elXyz.l[k].a;
++                onCurve[std::make_pair(el.l[k].b.x, el.l[k].b.y)] = elXyz.l[k].b;
++            }
++        }
++        elXyz.Clear();
++    }
++    auto pointAt = [&](Vector uv) {
++        auto it = onCurve.find(std::make_pair(uv.x, uv.y));
++        return it != onCurve.end() ? it->second : PointAt(uv.x, uv.y);
++    };
++
+     SPolygon poly = {};
+     if(el.AssemblePolygon(&poly, NULL, /*keepDir=*/true)) {
+         SplitContoursAtRepeatedVertices(&poly);
+@@ -542,9 +565,9 @@ void SSurface::TriangulateInto(SShell *shell, SMesh *sm) {
+             st->an = NormalAt(st->a.x, st->a.y);
+             st->bn = NormalAt(st->b.x, st->b.y);
+             st->cn = NormalAt(st->c.x, st->c.y);
+-            st->a = PointAt(st->a.x, st->a.y);
+-            st->b = PointAt(st->b.x, st->b.y);
+-            st->c = PointAt(st->c.x, st->c.y);
++            st->a = pointAt(st->a);
++            st->b = pointAt(st->b);
++            st->c = pointAt(st->c);
+             // Works out that my chosen contour direction is inconsistent with
+             // the triangle direction, sigh.
+             st->FlipNormal();
+diff --git a/src/textscreens.cpp b/src/textscreens.cpp
+index b242095..44e020a 100644
+--- a/src/textscreens.cpp
++++ b/src/textscreens.cpp
+@@ -299,7 +299,13 @@ void TextWindow::ScreenChangeGroupOption(int link, uint32_t v) {
+ 
+         case 'd': g->allDimsReference = !(g->allDimsReference); break;
+ 
+-        case 'f': g->forceToMesh = !(g->forceToMesh); break;
++        case 'f':
++            g->forceToMesh = !(g->forceToMesh);
++#if defined(__riscos__)
++            g->meshAfterFailedBoolean = false;
++            g->keepExact = !g->forceToMesh;
++#endif
++            break;
+     }
+ 
+     SS.MarkGroupDirty(g->h);
+@@ -790,6 +796,15 @@ void TextWindow::ShowGroupInfo() {
+         &TextWindow::ScreenChangeGroupOption,
+         g->allDimsReference ? CHECK_TRUE : CHECK_FALSE);
+ 
++#if defined(__riscos__)
++    if(g->meshAfterFailedBoolean && g->forceToMesh) {
++        Printf(false, "");
++        Printf(false, "This couldn't be done with the linked part's");
++        Printf(false, "exact surfaces, so it was done with triangle");
++        Printf(false, "meshes: 'force NURBS surfaces to triangle");
++        Printf(false, "mesh' has been ticked for this group.");
++    }
++#endif
+     if(g->booleanFailed) {
+         Printf(false, "");
+         Printf(false, "The Boolean operation failed. It may be ");
 diff --git a/src/ui.h b/src/ui.h
 index fc7985e..68349d4 100644
 --- a/src/ui.h

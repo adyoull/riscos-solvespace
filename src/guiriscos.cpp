@@ -2340,7 +2340,10 @@ static void CloseMainWindow() {
 static void LoadDroppedFile(int *message) {
     std::string riscosPath = TextFromWimp((char *)&message[11], 212);
     Platform::Path path = Platform::Path::From(UnixPathFromRiscos(riscosPath));
-    if(!path.HasExtension("slvs")) return;
+    // A sketch is opened. A STEP file or an STL mesh is linked into the
+    // sketch that is open, as New Group > Link / Assemble would.
+    bool link = IsStepFile(path) || path.HasExtension("stl");
+    if(!link && !path.HasExtension("slvs")) return;
 
     message[3] = message[2];
     message[4] = MSG_DATALOADACK;
@@ -2351,7 +2354,9 @@ static void LoadDroppedFile(int *message) {
     Swi(Wimp_SendMessage, &r);
 
     RaiseMainWindow();
-    if(SS.OkayToStartNewFile()) {
+    if(link) {
+        Group::MenuGroup(Command::GROUP_LINK, path);
+    } else if(SS.OkayToStartNewFile()) {
         SS.Load(path);
     }
 }
@@ -2684,6 +2689,77 @@ static void SlicerNotRunning(int *message) {
     Swi(Wimp_StartTask, &r);
 }
 
+//-----------------------------------------------------------------------------
+// STEP files: running StepConv (importstep.cpp reads what it writes)
+//-----------------------------------------------------------------------------
+
+std::string StepCacheDirectory() {
+#if defined(RISCOS_HOST_TEST)
+    const char *dir = getenv("SOLVESPACE_STEPCACHE");
+    return dir != NULL ? dir : "/tmp";
+#else
+    _kernel_swi_regs r = {};
+    r.r[0] = 8;                     // create directory; no error if it is there
+    r.r[1] = Addr("<Wimp$ScrapDir>.SolveSpace");
+    Swi(OS_File, &r);
+    r.r[0] = 8;
+    r.r[1] = Addr("<Wimp$ScrapDir>.SolveSpace.Step");
+    Swi(OS_File, &r);
+    return "/<Wimp$ScrapDir>/SolveSpace/Step";
+#endif
+}
+
+// Runs the converter and waits for it. It is a program of its own (most of
+// it OpenCASCADE), started as a task: until it finishes the desktop waits,
+// with the hourglass on. It leaves "100 done" or "-1 <what went wrong>" in
+// a status file.
+bool RunStepConverter(const std::string &in, const std::string &out, std::string *error) {
+    std::string statusPath = StepCacheDirectory() + "/Status";
+    remove(statusPath.c_str());
+    remove(out.c_str());
+
+#if defined(RISCOS_HOST_TEST)
+    const char *program = getenv("SOLVESPACE_STEPCONV");
+    if(program == NULL) { *error = "SOLVESPACE_STEPCONV isn't set"; return false; }
+    std::string command = std::string(program) + " -p '" + statusPath + "' '" + in +
+                          "' '" + out + "'";
+    if(system(command.c_str()) == -1) { *error = "the converter couldn't be run"; return false; }
+#else
+    {
+        _kernel_swi_regs r = {};
+        r.r[0] = 17;
+        r.r[1] = Addr("<SolveSpace$Dir>.StepConv");
+        if(Swi(OS_File, &r) != NULL || r.r[0] != 1) {
+            *error = "StepConv, the converter, isn't in !SolveSpace";
+            return false;
+        }
+    }
+    std::string command = "Run <SolveSpace$Dir>.StepRun -p " + RiscosPathFromUnix(statusPath) +
+                          " " + RiscosPathFromUnix(in) + " " + RiscosPathFromUnix(out);
+    if(command.size() > 1000) { *error = "its file name is too long"; return false; }
+    _kernel_swi_regs r = {};
+    Swi(Hourglass_On, &r);
+    r.r[0] = Addr(command.c_str());
+    _kernel_oserror *failed = Swi(Wimp_StartTask, &r);
+    _kernel_swi_regs h = {};
+    Swi(Hourglass_Off, &h);
+    if(failed != NULL) { *error = failed->errmess; return false; }
+#endif
+
+    std::string status;
+    if(!ReadFile(Platform::Path::From(statusPath), &status) || status.empty()) {
+        *error = "the converter stopped without saying why (it may have run out of memory)";
+        return false;
+    }
+    int percent = atoi(status.c_str());
+    if(percent == 100) return true;
+    size_t space = status.find(' ');
+    *error = percent < 0 && space != std::string::npos ? status.substr(space + 1)
+                                                        : "the converter didn't finish";
+    while(!error->empty() && (error->back() == '\n' || error->back() == '\r')) error->pop_back();
+    return false;
+}
+
 void OpenInBrowser(const std::string &url) {
     // The URI module passes it to whichever browser is set up.
     _kernel_swi_regs r = {};
@@ -2757,6 +2833,16 @@ std::vector<std::string> InitGui(int argc, char **argv) {
 }
 
 void RunGui() {
+    // A check of the STEP linker, without the desktop (importstep.cpp).
+    if(const char *converted = getenv("SOLVESPACE_STEPCHECK")) {
+        if(*converted != 0) exit(StepSelfCheck(converted));
+    }
+#if defined(RISCOS_HOST_TEST)
+    // The Linux test can't drag a file in: this links one as a drop would.
+    if(const char *link = getenv("SOLVESPACE_STEPLINK")) {
+        if(*link != 0) Group::MenuGroup(Command::GROUP_LINK, Platform::Path::From(link));
+    }
+#endif
     quitRequested = false;
     while(!quitRequested) StepEventLoop();
 }

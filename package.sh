@@ -51,6 +51,23 @@ cp "$S/extlib/freetype/docs/FTL.TXT" "$APP/Licences/FreeType-FTL,fff"
 cp "$S/extlib/libdxfrw/COPYING" "$APP/Licences/libdxfrw,fff" 2>/dev/null || true
 cp "$HERE/LICENSE" "$APP/Licences/RISCOS-port,fff"
 
+# StepConv, the STEP file converter (stepconv/build.sh makes it). Without it
+# the application still works; linking a STEP file says the converter is
+# missing.
+STEPCONV=${STEPCONV:-$HERE/work/stepconv/StepConv,ff8}
+OCCT_SRC=${OCCT_SRC:-$HERE/work/occt}
+if [ -f "$STEPCONV" ]; then
+    cp "$STEPCONV" "$APP/StepConv,ff8"
+    slot=$(( ($(stat -c %s "$STEPCONV") / 1024 + 2048 + 1023) / 1024 * 1024 ))
+    sed "s/@SLOT@/$slot/g" "$HERE/app/!SolveSpace/StepRun,feb" > "$APP/StepRun,feb"
+    cp "$OCCT_SRC/LICENSE_LGPL_21.txt" "$APP/Licences/OpenCASCADE-LGPL-2.1,fff"
+    cp "$OCCT_SRC/OCCT_LGPL_EXCEPTION.txt" "$APP/Licences/OpenCASCADE-Exception,fff"
+    cp "$HERE/stepconv/stepconv.cpp" "$APP/Licences/StepConv-source,fff"
+else
+    echo "package.sh: no StepConv ($STEPCONV): packaging without STEP linking" >&2
+    rm -f "$APP/StepRun,feb"
+fi
+
 # The WimpSlot in !Run must hold the whole program.
 need=$(( ($(stat -c %s "$PROG") + $("$RISCOS_TOOLCHAIN/bin/arm-riscos-gnueabihf-size" "$B/bin/solvespace" | awk 'NR==2 {print $3}')) / 1024 + 512 ))
 slot=$(sed -n 's/^WimpSlot -min \([0-9]*\)K.*/\1/p' "$APP/!Run,feb")

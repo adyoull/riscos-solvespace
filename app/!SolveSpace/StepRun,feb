@@ -1,0 +1,6 @@
+| Runs StepConv, the program that reads STEP files for SolveSpace (it is
+| built on OpenCASCADE). SolveSpace starts this when a STEP file is linked.
+| The slot has to hold the whole program; its working memory is in a
+| dynamic area.
+WimpSlot -min @SLOT@K -max @SLOT@K
+Run <Obey$Dir>.StepConv %*0

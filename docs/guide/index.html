@@ -54,7 +54,7 @@ pre code { background:none; padding:0; }
 <h1>SolveSpace User Guide</h1>
 <p>Designing parts in 3D on RISC OS</p>
 <p>Start here if you've never used a CAD program before. If you know SolveSpace from another computer, go straight to Chapter 3 and Part IV.</p>
-<span class="badge">SolveSpace 3.3 for RISC OS, test build 5</span>
+<span class="badge">SolveSpace 3.3 for RISC OS, test build 6</span>
 </div>
 </header>
 <main>
@@ -68,9 +68,9 @@ pre code { background:none; padding:0; }
 <li><a href="#part2">Part II: Your First Part</a>
 <ul><li><a href="#ch4">4. Sketching a rectangle</a></li><li><a href="#ch5">5. Giving it a size</a></li><li><a href="#ch6">6. Adding a hole</a></li><li><a href="#ch7">7. Making it solid</a></li></ul></li>
 <li><a href="#part3">Part III: Files and Printing</a>
-<ul><li><a href="#ch8">8. Saving and opening</a></li><li><a href="#ch9">9. Exporting</a></li><li><a href="#ch10">10. Slicing for a 3D printer</a></li></ul></li>
+<ul><li><a href="#ch8">8. Saving and opening</a></li><li><a href="#ch9">9. Exporting</a></li><li><a href="#ch10">10. Slicing for a 3D printer</a></li><li><a href="#ch11">11. Parts from FreeCAD and other CAD programs</a></li></ul></li>
 <li><a href="#part4">Part IV: The Part of Tens</a>
-<ul><li><a href="#ch11">11. Ten keys to learn first</a></li><li><a href="#ch12">12. Ten problems and what to do about them</a></li><li><a href="#ch13">13. Ten things for people who know SolveSpace</a></li></ul></li>
+<ul><li><a href="#ch12">12. Ten keys to learn first</a></li><li><a href="#ch13">13. Ten problems and what to do about them</a></li><li><a href="#ch14">14. Ten things for people who know SolveSpace</a></li></ul></li>
 <li><a href="#appA">Appendix: mouse, keys and menus</a></li>
 </ul>
 </nav>
@@ -85,7 +85,7 @@ pre code { background:none; padding:0; }
 <p>If you're new to CAD, work through <a href="#part2">Part II</a> with the program open. It takes about ten minutes. The pictures are screenshots of SolveSpace on RISC OS 5 on a Raspberry Pi 4.</p>
 
 <h4>This is a test build</h4>
-<p>SolveSpace 3.3 for RISC OS, test build 5, has been used for simple parts on a Raspberry Pi 4. Everything in Part II has been done on that machine. A few things in this guide have so far only been tried on the developer's test system, not on a real RISC OS computer: moving the view with Adjust, zooming with the wheel, saving by dragging the file icon, opening a file (by dragging it in, or with the Open box), other languages, and drawing without a graphics driver. <b>Save your work often.</b></p>
+<p>SolveSpace 3.3 for RISC OS, test build 6, has been used for simple parts on a Raspberry Pi 4. Everything in Part II has been done on that machine. A few things in this guide have so far only been tried on the developer's test system, not on a real RISC OS computer: moving the view with Adjust, zooming with the wheel, saving by dragging the file icon, opening a file (by dragging it in, or with the Open box), other languages, drawing without a graphics driver, and linking STEP files (<a href="#ch11">Chapter 11</a>, new in this build). <b>Save your work often.</b></p>
 
 <h4>What we assume you know</h4>
 <p>You should know the three mouse buttons (Select on the left, Menu in the middle, Adjust on the right), and how to drag a file to a Filer window. You don't need to know anything about CAD.</p>
@@ -234,10 +234,45 @@ pre code { background:none; padding:0; }
 <div class="box rem"><b class="label">REMEMBER</b>Slice... exports a mesh, so SolveSpace then shows "previewing exported geometry; press Esc to return": press <kbd>Escape</kbd> in the drawing window to go on working.</div>
 <div class="box tech"><b class="label">TECHNICAL STUFF</b>Slice... writes the solid as an STL file in the Scrap directory, named after your file (or "untitled"), and offers it to CuraSlice with the same message the Filer sends for a double-click.</div>
 
+<h3 class="chapter" id="ch11"><span>11</span> Parts from FreeCAD and other CAD programs</h3>
+<p class="intro">A part drawn somewhere else can be brought in as a STEP file, placed, measured, added to and cut.</p>
+<p>STEP is the file format CAD programs use to pass solid parts to each other. FreeCAD, Fusion, SolidWorks, Onshape and most others can save one. SolveSpace on RISC OS can link one into your sketch.</p>
+<h4>Getting the file</h4>
+<ol class="steps">
+<li>In the other program, export the part as STEP. In FreeCAD: select the finished part in the tree (the last feature of the part, the one that is shown), choose <b>File</b>, then <b>Export...</b>, and pick <b>STEP with colors</b>.</li>
+<li>Copy the file to RISC OS and give it a name that ends <code>/step</code> or <code>/stp</code>, such as <code>bracket/step</code>. SolveSpace goes by the name.</li>
+</ol>
+<h4>Linking it</h4>
+<ol class="steps">
+<li>Start SolveSpace, or open the sketch the part is to go into. A new, empty sketch will do.</li>
+<li>Drag the STEP file from its directory display onto SolveSpace's drawing window.</li>
+<li>The hourglass shows while the file is read. On a Raspberry Pi 4 a small part takes a few seconds and a part with many curved faces 20 seconds or so; a very large one can take a minute or more. The desktop waits until it is done. The second time the same file is linked it takes a second or two.</li>
+</ol>
+<figure><img src="images/step-part.png" alt="A motor from FreeCAD linked into a sketch"><figcaption>A stepper motor exported from FreeCAD, linked into a new sketch, in the colours its file gives it.</figcaption></figure>
+<p>The part appears as a new group, named after the file. You can also choose <b>New Group</b>, then <b>Link / Assemble...</b>, and drag the file to the box that opens: it does the same.</p>
+<div class="box rem"><b class="label">REMEMBER</b>The sketch keeps a link to the STEP file, not a copy of it. Keep the file where it is, or SolveSpace will ask for it when you next open the sketch. If you change the file, the sketch has the new shape when it is next opened.</div>
+<h4>What you get</h4>
+<p>A STEP file holds the finished shape of a part: its faces and edges, exactly. It does not hold how the part was made, so the sketches, pads and pockets it had in FreeCAD don't come with it. No program can get those back from a STEP file.</p>
+<p>What SolveSpace gives you is the solid itself, with these to work from:</p>
+<ul>
+<li>a point at every corner;</li>
+<li>its straight edges, circles and arcs, drawn in the construction style;</li>
+<li>its flat faces, which can be clicked like the faces of your own parts.</li>
+</ul>
+<p>The part keeps the colours it was given in the other program, face by face. A part with no colours in its file is drawn in grey-blue. The colours are for the screen: SolveSpace's own STEP and STL files don't carry them.</p>
+<p>Use them as you would the points and lines of your own sketch: put dimensions between them to measure, constrain your own drawing to them, and start a new sketch on them (select a point and two edges, then choose <b>New Group</b>, <b>Sketch In New Workplane</b>). A group you extrude from such a sketch can add to the part or, with <b>difference</b> chosen in the Property Browser, cut into it. The result can be saved, exported as STEP or STL again, and sent to CuraSlice with <b>File</b>, <b>Slice...</b>.</p>
+<div class="box warn"><b class="label">WARNING</b>You can't change what is already there by typing a number: the diameter of a hole that came with the part, say. To make a hole bigger, cut a bigger one over it. To move one, fill it and cut another.</div>
+<h4>When it comes in as a mesh</h4>
+<p>SolveSpace keeps a part's surfaces exactly where it can. Now and then it can't (a few parts have surfaces that don't join the way SolveSpace needs), and it says that the part "has been linked as a triangle mesh". Such a part still works, with two differences: its curved faces are made of small flat pieces, and anything you cut from it or add to it is made of flat pieces too.</p>
+<div class="box warn"><b class="label">WARNING</b>If FreeCAD exports with nothing selected, or with everything selected, the file holds a solid for <em>every step</em> of the part's history, pad, pockets, fillets and all, one on top of another, and its sketches too. The first step, often a plain block, then hides the finished part. SolveSpace tells you when a file has solids lying on top of one another, and links it as a triangle mesh. Go back to FreeCAD, select just the finished part and export again.</div>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>SolveSpace can't always cut or add to the curved surfaces of a part from another program exactly. When it can't, it does that group with triangle meshes instead, by itself: <b>force NURBS surfaces to triangle mesh</b> gets ticked for the group, and its page in the Property Browser says so. The result is slightly less exact (curved faces in flat pieces) and every later group is done the same way. If you untick the box, SolveSpace leaves that group alone.</div>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>STEP files are read by a separate program inside the application, StepConv, built on OpenCASCADE, the geometry library FreeCAD itself uses. It converts every face to the kind of surface SolveSpace works with, and SolveSpace keeps the result in the Scrap directory, so a file is only converted again when it has changed or the computer has been restarted. Lengths come in as millimetres whatever the file's own units. The names of an assembly's parts aren't kept: an assembly comes in as one part.</div>
+<div class="box rem"><b class="label">REMEMBER</b>An STL file (a triangle mesh, names ending <code>/stl</code>) can be dragged in the same way. And if all you want is to print a part from another program, drop its STEP or STL file straight onto CuraSlice.</div>
+
 <!-- ======================================================================= -->
 <h2 class="part" id="part4">Part IV: The Part of Tens<small>Keys, cures and differences</small></h2>
 
-<h3 class="chapter" id="ch11"><span>11</span> Ten keys to learn first</h3>
+<h3 class="chapter" id="ch12"><span>12</span> Ten keys to learn first</h3>
 <ol>
 <li><kbd>Escape</kbd>: stop what you're doing; select nothing.</li>
 <li><kbd>S</kbd>: draw line segments. <kbd>R</kbd>: a rectangle. <kbd>C</kbd>: a circle.</li>
@@ -251,7 +286,7 @@ pre code { background:none; padding:0; }
 <li><kbd>Ctrl</kbd>+<kbd>S</kbd>: save.</li>
 </ol>
 
-<h3 class="chapter" id="ch12"><span>12</span> Ten problems and what to do about them</h3>
+<h3 class="chapter" id="ch13"><span>13</span> Ten problems and what to do about them</h3>
 <table>
 <tr><th>Problem</th><th>What to do</th></tr>
 <tr><td>Keys do nothing</td><td>Click in the drawing window to give it the input focus.</td></tr>
@@ -266,7 +301,7 @@ pre code { background:none; padding:0; }
 <tr><td>Something has gone wrong and you want to report it</td><td>SolveSpace writes a log as it runs, in <code>&lt;Wimp$ScrapDir&gt;.SolveSpaceLog</code>. Send it with a description of what you did.</td></tr>
 </table>
 
-<h3 class="chapter" id="ch13"><span>13</span> Ten things for people who know SolveSpace</h3>
+<h3 class="chapter" id="ch14"><span>14</span> Ten things for people who know SolveSpace</h3>
 <ol>
 <li><b>It's the 3.3 development version</b> (upstream commit 5553e843), with a new platform layer, File, Slice..., and a few small changes to build it for RISC OS.</li>
 <li><b>No menu bar.</b> The whole menu is on a click of Menu in either the drawing window or the Property Browser.</li>
@@ -322,7 +357,7 @@ pre code { background:none; padding:0; }
 <tr><td>Help</td><td>Language, the website and manual, and About</td></tr>
 </table>
 
-<p class="small">SolveSpace is free software (GNU General Public License, version 3 or later) by Jonathan Westhues and its contributors. The RISC OS port is by Andrew Youll; its own files are under the MIT licence. This guide is for SolveSpace 3.3 for RISC OS, test build 5. The screenshots were taken on RISC OS 5 on a Raspberry Pi 4 with RISC3D and V3DRender.</p>
+<p class="small">SolveSpace is free software (GNU General Public License, version 3 or later) by Jonathan Westhues and its contributors. The RISC OS port is by Andrew Youll; its own files are under the MIT licence. This guide is for SolveSpace 3.3 for RISC OS, test build 6. The screenshots were taken on RISC OS 5 on a Raspberry Pi 4 with RISC3D and V3DRender.</p>
 </main>
 </body>
 </html>

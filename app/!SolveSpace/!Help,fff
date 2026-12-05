@@ -55,6 +55,24 @@ an STL file in the Scrap directory; CuraSlice is started if it isn't
 running (the Filer must have seen !CuraSlice). SolveSpace then shows the
 exported mesh: Escape returns to the drawing.
 
+STEP files (parts from FreeCAD and other CAD programs, named part/step or
+part/stp) and STL meshes (part/stl) can be linked into the sketch that is
+open: drag the file to the drawing window, or choose New Group > Link /
+Assemble and drag it to the Open window. A STEP file is read by StepConv,
+a program in the application built on OpenCASCADE; the desktop waits, with
+the hourglass on, while it works. The part comes in as a solid, in the
+colours its file gives it, with points
+at its corners and its straight edges, circles, arcs and flat faces to
+dimension and sketch against. You can add to it and cut into it; you can't
+change the features it came with, because a STEP file doesn't hold them.
+In FreeCAD, select just the finished part (the last feature in the tree)
+before File > Export: with nothing selected the file holds a solid for
+every step of the part's history, one on top of another, and SolveSpace
+says so when it links it.
+If a group can't cut or add to a linked part with exact surfaces, it is
+done with triangle meshes by itself ("force NURBS surfaces to triangle
+mesh" gets ticked for that group).
+
 Opening asks for a file: drag it to the Open window. A /slvs file can also
 be dragged to the drawing, the property browser or the icon bar icon at
 any time.
@@ -74,4 +92,7 @@ Licence
 SolveSpace is free software under the GNU General Public License, version
 3 or later: see COPYING. The RISC OS port's own files are under the MIT
 licence. The program includes UnixLib, libpng, FreeType, zlib and others;
-their licences are in the Licences directory.
+their licences are in the Licences directory. StepConv includes
+OpenCASCADE, under the GNU Lesser General Public License version 2.1 with
+Open CASCADE's exception (also in Licences); its source and the means to
+rebuild it are with the port's source.
