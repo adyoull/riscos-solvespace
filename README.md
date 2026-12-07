@@ -6,10 +6,12 @@ with [riscos-crossdev](https://github.com/adyoull/riscos-crossdev) and drawn
 with OpenGL ES 2 through [riscos-mesa](https://github.com/adyoull/riscos-mesa).
 RISC3D decides at run time whether that is the GPU or software.
 
-**State: test build 6 (30 Nov 2026). It runs on a Raspberry Pi 4 under RISC OS
+**State: test build 7 (7 Dec 2026). It runs on a Raspberry Pi 4 under RISC OS
 5 with RISC3D's V3DRender driver (the GPU):** drawing, the menus, shortcuts,
 the message and save boxes, saving a /slvs file and exporting an STL were
-all checked there, driven remotely. See "Tested on the Pi" below.
+all checked there, driven remotely. See "Tested on the Pi" below. New in
+test 7: FreeCAD documents (`/FCStd`) are built again as SolveSpace groups
+(see "Test 7" at the end).
 
 ## User guide
 
@@ -38,6 +40,8 @@ On a Raspberry Pi 4 (RISC OS 5, RISC3D with V3DRender):
 - `src/guiriscos.cpp`: the Wimp platform layer (windows, menus, the editor
   overlay, message and file dialogues, timers, settings). Its opening
   comment describes how each part maps on to the desktop.
+- `src/importstep.cpp`: linking STEP files (with StepConv, `stepconv/`).
+- `src/importfcstd.cpp`: opening FreeCAD documents (test 7).
 - `src/riscos_compat.h`: a declaration UnixLib lacks (`fabsl`, for Eigen).
 - `app/`: `!Run`, `!Boot`, `!Help` and the icon. `!Help` is the user's guide.
 - `build.sh`, `package.sh`: fetch SolveSpace at the commit in `UPSTREAM`,
@@ -249,6 +253,11 @@ exact, 46 clean cuts. **None of test 6c has run on RISC OS.**
 - Typing in the Open box; the save box's kind-of-file line after typing.
 - The mixed program with !MesaLibs 20.3.5-24, and on a machine without
   !MesaLibs (the error box).
+- FreeCAD documents, on RISC OS: with test 7's own build, only through the
+  check hook (no desktop), on six parts; dragging one to the drawing and
+  File > Import were seen working with an earlier build of 6 Dec. Documents
+  with several Bodies, construction geometry from FreeCAD 0.19 on, and the
+  ten library parts added last: Linux only.
 
 ## Known gaps
 
@@ -260,6 +269,11 @@ exact, 46 clean cuts. **None of test 6c has run on RISC OS.**
 - A save into another application (rather than a directory display) is
   refused.
 - Menu titles are cut at 12 characters.
+- A FreeCAD document: features SolveSpace can't build (fillets, chamfers,
+  holes, helices, lofts, "up to face" pads and pockets...) come in as
+  FreeCAD's own shape, and a change to a feature before one of them doesn't
+  reach past it. "Up to first" and "through all" are made as a long
+  extrusion. The T8 flange nut's Groove still falls back (see below).
 
 ## Licences
 
@@ -314,3 +328,149 @@ minute (46 s to the message, 15 s more to the picture); the cutting sketch
 again in 18 s; the FreeCAD NEMA 17, not cached, in 6 s (34 s in the first
 test 6: the chord tolerance while reading was the difference). CuraSlice
 test 6 given Griff6 showed its warning after 22 s and then loaded the model.
+
+## Test 7: FreeCAD documents (6 to 7 Dec 2026)
+
+A FreeCAD document (`part/FCStd`) dragged to the drawing window, or chosen
+with File > Import, is built again in SolveSpace the way FreeCAD built it
+(`src/importfcstd.cpp`). A document with sketches but no features lists its
+sketches instead, to import one at a time into the active workplane, as
+before.
+
+### What is built again as SolveSpace groups
+
+- **Each sketch:** a workplane at the sketch's own place (with the Body's
+  placement), its lines, circles, arcs and points, and its constraints, with
+  FreeCAD's lengths and angles as dimensions you can change. Construction
+  geometry stays construction: FreeCAD 0.19 on marks it in the geometry's
+  extension (`geometryModeFlags`), not with `<Construction>`, and internal
+  alignment geometry counts as construction too. (Missing that made the
+  ISO 606 plate wheel come out empty and the sprocket 2% too big.)
+- **Pad and Pocket:** an extrusion, added or cut. One side, two sides
+  (two lengths: two extrusions) and symmetric. "Through all" and "up to
+  first" are made as an extrusion through the whole part, and the report
+  says so.
+- **Revolution and Groove:** a lathe at 360 degrees, a revolve otherwise,
+  about FreeCAD's own axis.
+- **PolarPattern and LinearPattern:** SolveSpace's step-and-repeat of the
+  feature just before.
+- **Mirrored:** the feature built again from a reflected copy of its sketch.
+- **Several Bodies:** each visible Body is built in turn, starting the solid
+  again; the last stays editable, and FreeCAD's shapes of the others are
+  put alongside it at the end. Hidden Bodies (and Bodies in a hidden
+  App::Part) are left out, and the report says how many features that was.
+
+### What comes in as FreeCAD's own shape
+
+FreeCAD keeps each feature's finished shape in the document
+(`<Feature>.Shape.brp`). Where SolveSpace can't build a feature, the part
+becomes FreeCAD's shape after it: a linked group that replaces what was
+before it (`CombineAs::REPLACE`, new in the patch), read by StepConv (which
+now reads `/brp` files too). Features after it are built on it as usual.
+
+- Fillets, chamfers, holes, helices, lofts, sweeps and anything else
+  SolveSpace has no feature for.
+- Pads and pockets "up to a face" or "up to a shape": how far they go
+  depends on a face that only FreeCAD's shape has.
+- A pad or pocket whose profile isn't a sketch (a scripted 2D object, as
+  FreeCAD's sprocket generator makes).
+- A feature whose sketch makes no solid here, or that leaves nothing of the
+  part.
+- A feature SolveSpace's exact Boolean couldn't do: it is done as triangle
+  meshes during the import, then the part goes on from FreeCAD's shape
+  after it, because a mesh Boolean on curved faces leaves spikes.
+- A feature FreeCAD made on something else (a Part workbench object, say),
+  and a finished part that isn't a PartDesign feature.
+
+The shapes are kept in a directory `<name>-FreeCAD` beside the document.
+A change to a feature before one of them doesn't reach past it.
+
+### The report
+
+When it is done, a message lists what was built ("Rebuilt the FreeCAD part
+from ...: N sketches, N extrusions..."), how many constraints were carried
+across, and each place the part became FreeCAD's shape, and why.
+
+### How close it is to FreeCAD
+
+The finished part's exact surfaces, exported as STEP by SolveSpace after
+saving and opening the file again, measured against FreeCAD's own shape with
+OpenCASCADE (both ways, 800 points on each; on Linux, and the Pi's STEP files
+gave the same):
+
+| Part | Volume, SolveSpace / FreeCAD | Largest gap |
+|---|---|---|
+| Screwdriver bit (PartDesignExample), all native | 531.831 / 531.733 | 15.6 µm |
+| Griff6 (12 fillets, 2 chamfers) | 7663.666 / 7663.695 | 0.19 µm |
+| Servo horn | 607.370 / 607.370 | 0.09 µm |
+| Servo shaft screw | 61.045 / 61.045 | 0 |
+| T8 flange nut (helix thread) | 1403.553 / 1403.545 | 0.25 µm |
+| L-bracket | 7607.887 / 7607.887 | 0 |
+
+Where the finished part is FreeCAD's shape, it matches to well under a
+micron. Where it is SolveSpace's own (the bit), its curved edges are
+SolveSpace's polylines, within its chord tolerance: 15.6 µm here.
+
+### SolveSpace's exact Booleans
+
+To keep more features editable, SolveSpace's own cutting of curved surfaces
+(the patch's `srf/` files) was made more robust. Every change is under
+`__riscos__` and has an environment variable that turns it off, for
+comparison. Features that fell back to triangles, on the first parts tried:
+
+| Part | Before | After |
+|---|---|---|
+| Screwdriver bit | 6 | 0 |
+| Griff6 | 3 | 0 |
+| Servo horn | 1 | 0 |
+| Servo shaft screw | 1 | 0 |
+| T8 flange nut | 2 | 1 (Groove) |
+
+The biggest cause wasn't the Booleans: a new group is generated once with
+SolveSpace's default values before the importer sets FreeCAD's (an
+extrusion of no length, a pattern of 30 degree steps), and that failure
+used to stick. The rest were in the Booleans themselves: split points that
+wandered off their curves, intersection curves that wandered off their
+surfaces, the same point found twice a hair apart, curves of shapes from
+other programs that are a hundredth of a millimetre off their faces, a
+cone's point, edges lying in a face of the other solid, and faces lying on
+the same surface (a shaft in a bore of its own radius).
+
+The T8 nut's Groove cuts a chamfer whose inner cylinder is the very surface
+of the thread's crests. An experimental fix (`SOLVESPACE_WELD`) builds it
+without falling back but gives the wrong shape after the file is saved and
+opened again, so it is off, and the Groove comes from FreeCAD's shape.
+
+### Checked on Linux
+
+17 FreeCAD documents: the 7 above (with a straight bracket) and 10 more from
+the FreeCAD library (SK08, SHF08, SC8UU, LM8UU, the T8 housing bracket, two
+corner brackets, a V-slot extrusion, an ISO 606 plate wheel, an ANSI
+sprocket). Each was built, saved, opened again and compared with FreeCAD:
+each feature's volume against FreeCAD's shape of that feature, and the
+finished part's volume and surfaces. Every feature SolveSpace builds is
+within 0.5% of FreeCAD (the mesh's own error; one part's curved features at
+0.65%, as FreeCAD's own shape gives when meshed the same way). Besides the
+T8 nut's Groove, only the toothed grooves of the plate wheel and the
+sprocket come from FreeCAD's shape.
+
+### Run on a Pi 4 (6 Dec)
+
+An Obey file builds six of the parts (bit, Griff6, horn, shaft screw, T8
+nut, L-bracket) through the check hook, saves each, opens it again and
+exports its exact surfaces as STEP. With test 7's code, every feature's
+volume was the same as on Linux, and only the T8 nut's Groove fell back;
+the six took about three minutes in all. Earlier the same day (an earlier
+build): Griff6 dragged from a Filer window to the drawing, and the T8 nut
+through File > Import (about a minute and a half), both with the right
+report.
+
+### Also in test 7
+
+- **StepConv** splits closed faces (a full cylinder, say) in two before
+  converting them (`STEPCONV_SPLITCLOSED=0` turns it off): SolveSpace
+  couldn't triangulate some of FreeCAD's groove shapes otherwise ("couldn't
+  find an ear").
+- **`!Run`:** WimpSlot 10240K (8192K gave "Insufficient memory for
+  application" once the program passed 6.5 MB).
+

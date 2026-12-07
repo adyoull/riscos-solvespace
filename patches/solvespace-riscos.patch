@@ -124,7 +124,7 @@ index f69bce3..1031d71 100644
      add_definitions(
          -D_CRT_SECURE_NO_DEPRECATE
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 9574a5b..739960e 100644
+index 9574a5b..b9cb630 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -103,6 +103,7 @@ VERSION_GIT_HASH=${solvespace_GIT_HASH}\n\
@@ -135,7 +135,15 @@ index 9574a5b..739960e 100644
          platform/guiwin.cpp
          platform/guigtk.cpp
          platform/guimac.mm
-@@ -170,6 +171,11 @@ if(ENABLE_GUI OR ENABLE_CLI)
+@@ -137,6 +138,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
+         group.cpp
+         groupmesh.cpp
+         importdxf.cpp
++        importfcstd.cpp
+         importidf.cpp
+         importmesh.cpp
+         mesh.cpp
+@@ -170,6 +172,11 @@ if(ENABLE_GUI OR ENABLE_CLI)
      target_include_directories(solvespace-core PUBLIC
          ${CMAKE_CURRENT_SOURCE_DIR}
          ${CMAKE_CURRENT_BINARY_DIR})
@@ -147,7 +155,7 @@ index 9574a5b..739960e 100644
      target_link_libraries(solvespace-core PRIVATE slvs-solver)
      target_link_libraries(solvespace-core PUBLIC slvs_deps)
  
-@@ -382,6 +388,14 @@ if(ENABLE_GUI)
+@@ -382,6 +389,14 @@ if(ENABLE_GUI)
                      ${EXECUTABLE_OUTPUT_PATH}/filemanagerui.js
              COMMENT "Copying UI script filemanagerui.sj"
              VERBATIM)
@@ -202,11 +210,43 @@ index 7b070d6..9d2bd70 100644
  { 1, N_("Im&port..."),                  Command::IMPORT,           0,       KN, mFile  },
  #ifndef __APPLE__
  { 1,  NULL,                             Command::NONE,             0,       KN, NULL   },
+diff --git a/src/group.cpp b/src/group.cpp
+index 7e80436..da55cae 100644
+--- a/src/group.cpp
++++ b/src/group.cpp
+@@ -398,6 +398,8 @@ void Group::TransformImportedBy(Vector t, Quaternion q) {
+ }
+ 
+ bool Group::IsForcedToMeshBySource(Sketch *sketch) const {
++    // (What came before doesn't matter to a group that replaces it.)
++    if(meshCombine == CombineAs::REPLACE && type == Type::LINKED) return false;
+     const Group *srcg = this;
+     if(type == Type::TRANSLATE || type == Type::ROTATE) {
+         // A step and repeat gets merged against the group's previous group,
 diff --git a/src/groupmesh.cpp b/src/groupmesh.cpp
-index 4498699..7e41e89 100644
+index 4498699..95cd8d2 100644
 --- a/src/groupmesh.cpp
 +++ b/src/groupmesh.cpp
-@@ -210,6 +210,49 @@ void Group::GenerateForBoolean(T *prevs, T *thiss, T *outs, Group::CombineAs how
+@@ -134,6 +134,11 @@ void Group::GenerateForStepAndRepeat(Sketch *sketch, T *steps, T *outs,
+         } else {
+             Vector trans = sketch->VectorFrom(h.param(0), h.param(1), h.param(2));
+             double theta = ap * sketch->GetParam(h.param(3))->val;
++#if defined(__riscos__)
++            if(SS_ENV("SOLVESPACE_SHELLDUMP"))
++                fprintf(stderr, "ROTATE %s copy %d: theta %g deg (param3 %g)\n", name.c_str(), a, theta*180/PI,
++                        sketch->GetParam(h.param(3))->val);
++#endif
+             double c = cos(theta), s = sin(theta);
+             Vector axis = sketch->VectorFrom(h.param(4), h.param(5), h.param(6));
+             Quaternion q = Quaternion::From(c, s*axis.x, s*axis.y, s*axis.z);
+@@ -207,9 +212,56 @@ void Group::GenerateForBoolean(T *prevs, T *thiss, T *outs, Group::CombineAs how
+         case CombineAs::ASSEMBLE:
+             outs->MakeFromAssemblyOf(prevs, thiss);
+             break;
++
++        case CombineAs::REPLACE:
++            outs->MakeFromCopyOf(thiss);
++            break;
      }
  }
  
@@ -256,7 +296,18 @@ index 4498699..7e41e89 100644
  bool Group::GenerateShellAndMesh(Sketch *sketch) {
      bool prevBooleanFailed = booleanFailed;
      bool booleanChanged = false;
-@@ -417,18 +460,68 @@ bool Group::GenerateShellAndMesh(Sketch *sketch) {
+@@ -251,6 +303,10 @@ bool Group::GenerateShellAndMesh(Sketch *sketch) {
+     } else if(type == Type::EXTRUDE && haveSrc) {
+         Group *src = sketch->GetGroup(opA);
+         Vector translate = sketch->VectorFrom(h.param(0), h.param(1), h.param(2));
++#if defined(__riscos__)
++        if(SS_ENV("SOLVESPACE_SHELLDUMP"))
++            fprintf(stderr, "EXTRUDE %s: translate (%g %g %g)\n", name.c_str(), translate.x, translate.y, translate.z);
++#endif
+ 
+         Vector tbot, ttop;
+         if(subtype == Subtype::ONE_SIDED || subtype == Subtype::ONE_SKEWED) {
+@@ -417,18 +473,88 @@ bool Group::GenerateShellAndMesh(Sketch *sketch) {
          // screen for this group, so say if that has changed.
          booleanFailed = runningShell.booleanFailed;
          booleanChanged = (booleanFailed != prevBooleanFailed);
@@ -276,12 +327,32 @@ index 4498699..7e41e89 100644
 +                if(g->type == Type::LINKED && IsStepFile(g->linkFile)) stepPart = true;
 +                if(g->h == h) break;
 +            }
-+            if(stepPart && (booleanFailed || !StepShellIsClosed(&runningShell))) {
++            // The same while a FreeCAD part is being rebuilt (its groups
++            // keep forceToMesh, which is saved, once it's been needed).
++            // But not while the group's own solid is flat: a new extrusion
++            // has no length until its parameters are set, and a Boolean
++            // with a flat solid fails without saying anything about the
++            // real one (and the forceToMesh it would set is kept).
++            bool flatTool = false;
++            if((stepPart || fcstdRebuilding) && !fcstdGroupSettingUp &&
++               (booleanFailed || !StepShellIsClosed(&runningShell))) {
++                SMesh tm = {};
++                thisShell.TriangulateInto(&tm);
++                flatTool = fabs(tm.CalculateVolume()) < 1e-6;
++                tm.Clear();
++                if(flatTool && getenv("SOLVESPACE_STEPDEBUG")) {
++                    fprintf(stderr, "group %s: exact Boolean with a flat solid, not redone as meshes\n",
++                            name.c_str());
++                }
++            }
++            if((stepPart || fcstdRebuilding) && !flatTool && !fcstdGroupSettingUp &&
++               (booleanFailed || !StepShellIsClosed(&runningShell))) {
 +                if(getenv("SOLVESPACE_STEPDEBUG")) {
 +                    SMesh dm = {};
 +                    runningShell.TriangulateInto(&dm);
-+                    fprintf(stderr, "group %s: exact Boolean no good (failed %d): %d triangles, volume %g\n",
-+                            name.c_str(), (int)booleanFailed, dm.l.n, fabs(dm.CalculateVolume()));
++                    fprintf(stderr, "group %s: exact Boolean no good (failed %d): %d triangles, volume %g, closed %d\n",
++                            name.c_str(), (int)booleanFailed, dm.l.n, fabs(dm.CalculateVolume()),
++                            (int)StepMeshIsClosed(&dm));
 +                    dm.Clear();
 +                }
 +                forceToMesh = true;
@@ -325,7 +396,7 @@ index 4498699..7e41e89 100644
          GenerateForBoolean<SMesh>(&prevm, &thism, &outm, srcg->meshCombine);
  
          // Remove degenerate triangles; if we don't, they'll get split in SnapToMesh
-@@ -445,6 +538,12 @@ bool Group::GenerateShellAndMesh(Sketch *sketch) {
+@@ -445,6 +571,12 @@ bool Group::GenerateShellAndMesh(Sketch *sketch) {
              runningMesh.MakeFromCopyOf(&outm);
          }
  
@@ -339,7 +410,7 @@ index 4498699..7e41e89 100644
          thism.Clear();
          prevm.Clear();
 diff --git a/src/platform/gui.cpp b/src/platform/gui.cpp
-index 0c9637f..cb0c054 100644
+index 0c9637f..5ccd520 100644
 --- a/src/platform/gui.cpp
 +++ b/src/platform/gui.cpp
 @@ -86,10 +86,17 @@ std::vector<FileFilter> SolveSpaceModelFileFilters = {
@@ -360,6 +431,14 @@ index 0c9637f..cb0c054 100644
  };
  
  std::vector<FileFilter> RasterFileFilters = {
+@@ -125,6 +132,7 @@ std::vector<FileFilter> Vector3dFileFilters = {
+ 
+ std::vector<FileFilter> ImportFileFilters = {
+     { CN_("file-type", "AutoCAD DXF and DWG files"), { "dxf", "dwg" } },
++    { CN_("file-type", "FreeCAD parts"), { "fcstd", "FCStd" } },
+ };
+ 
+ std::vector<FileFilter> CsvFileFilters = {
 diff --git a/src/platform/gui.h b/src/platform/gui.h
 index 98ee0fa..c8ecdb8 100644
 --- a/src/platform/gui.h
@@ -509,10 +588,20 @@ index 19f7312..8a38a79 100644
  #   define GL_GLEXT_PROTOTYPES
  #   include <GLES2/gl2.h>
 diff --git a/src/sketch.h b/src/sketch.h
-index 5876867..0317582 100644
+index 5876867..3e9da24 100644
 --- a/src/sketch.h
 +++ b/src/sketch.h
-@@ -300,6 +300,15 @@ public:
+@@ -295,11 +295,24 @@ public:
+         UNION           = 0,
+         DIFFERENCE      = 1,
+         ASSEMBLE        = 2,
+-        INTERSECTION    = 3
++        INTERSECTION    = 3,
++        // RISC OS port: the group's solid is the whole part from here on (a
++        // part rebuilt from a FreeCAD document takes FreeCAD's own shape
++        // after a feature SolveSpace can't build, such as a fillet).
++        REPLACE         = 4
+     };
      CombineAs meshCombine;
  
      bool forceToMesh;
@@ -529,7 +618,7 @@ index 5876867..0317582 100644
      EntityMap remap;
  
 diff --git a/src/solvespace.cpp b/src/solvespace.cpp
-index 494a172..2d46383 100644
+index 494a172..32c045f 100644
 --- a/src/solvespace.cpp
 +++ b/src/solvespace.cpp
 @@ -830,6 +830,25 @@ void SolveSpaceUI::MenuFile(Command id) {
@@ -558,12 +647,38 @@ index 494a172..2d46383 100644
          case Command::EXPORT_SURFACES: {
              Platform::FileDialogRef dialog = Platform::CreateSaveFileDialog(SS.GW.window);
              dialog->AddFilters(Platform::SurfaceFileFilters);
+@@ -858,9 +877,11 @@ void SolveSpaceUI::MenuFile(Command id) {
+                 ImportDxf(importFile);
+             } else if(importFile.HasExtension("dwg")) {
+                 ImportDwg(importFile);
++            } else if(importFile.HasExtension("fcstd")) {
++                ImportFcstd(importFile);
+             } else {
+                 Error(_("Can't identify file type from file extension of "
+-                        "filename '%s'; try .dxf or .dwg."), importFile.raw.c_str());
++                        "filename '%s'; try .dxf, .dwg or .FCStd."), importFile.raw.c_str());
+                 break;
+             }
+ 
 diff --git a/src/solvespace.h b/src/solvespace.h
-index b91f81b..28a2e8f 100644
+index b91f81b..6e07070 100644
 --- a/src/solvespace.h
 +++ b/src/solvespace.h
-@@ -889,6 +889,12 @@ void ImportDxf(const Platform::Path &file);
+@@ -887,8 +887,25 @@ public:
+ 
+ void ImportDxf(const Platform::Path &file);
  void ImportDwg(const Platform::Path &file);
++// FreeCAD sketches (importfcstd.cpp)
++void ImportFcstd(const Platform::Path &file);
++void ImportFcstdSketch(size_t i, std::string *quiet = NULL);
++void ImportFcstdModel();
++extern bool fcstdRebuilding;   // true while ImportFcstdModel runs
++extern bool fcstdGroupSettingUp; // true while a new group of a FreeCAD part still has default parameters
++size_t FcstdSketchCount();
++std::string FcstdSketchName(size_t i);
++std::string FcstdSketchSummary(size_t i);
++std::string FcstdFileName();
++int FcstdSelfCheck(const char *spec);
  bool LinkIDF(const Platform::Path &filename, EntityList *le, SMesh *m, SShell *sh);
  bool LinkStl(const Platform::Path &filename, EntityList *le, SMesh *m, SShell *sh);
 +bool LinkStep(const Platform::Path &filename, EntityList *le, SMesh *m, SShell *sh);
@@ -575,11 +690,1605 @@ index b91f81b..28a2e8f 100644
  
  extern SolveSpaceUI SS;
  extern Sketch SK;
+diff --git a/src/srf/boolean.cpp b/src/srf/boolean.cpp
+index 33c1d5a..1cc051c 100644
+--- a/src/srf/boolean.cpp
++++ b/src/srf/boolean.cpp
+@@ -107,6 +107,25 @@ SCurve SCurve::MakeCopySplitAgainst(SShell *agnstA, SShell *agnstB,
+         if(agnstB)
+             agnstB->AllPointsIntersecting(prev.p, p->p, &il,
+                 /*asSegment=*/true, /*trimmed=*/false, /*inclTangent=*/true);
++#if defined(__riscos__)
++        if(const char *spec = SS_ENV("SOLVESPACE_SPLITTRACE")) {
++            double x, y, z, r;
++            if(sscanf(spec, "%lf %lf %lf %lf", &x, &y, &z, &r) == 4) {
++                Vector at = Vector::From(x, y, z);
++                if(at.DistanceToLine(prev.p, (p->p).Minus(prev.p)) < r &&
++                   at.Minus(prev.p).Dot((p->p).Minus(prev.p)) > -r &&
++                   at.Minus(p->p).Dot((prev.p).Minus(p->p)) > -r) {
++                    fprintf(stderr, "SPLIT segment (%.4f %.4f %.4f)-(%.4f %.4f %.4f) of curve on %d/%d: %d hits\n",
++                            prev.p.x, prev.p.y, prev.p.z, p->p.x, p->p.y, p->p.z,
++                            srfA ? srfA->h.v : 0, srfB ? srfB->h.v : 0, il.n);
++                    for(SInter &si : il) {
++                        fprintf(stderr, "  surface %d (%dx%d) at (%.4f %.4f %.4f)\n", si.srf->h.v,
++                                si.srf->degm, si.srf->degn, si.p.x, si.p.y, si.p.z);
++                    }
++                }
++            }
++        }
++#endif
+ 
+         if(!il.IsEmpty()) {
+             // The intersections were generated by intersecting the pwl
+@@ -153,6 +172,52 @@ SCurve SCurve::MakeCopySplitAgainst(SShell *agnstA, SShell *agnstB,
+                 } else {
+                     (pi->srf)->PointOnSurfaces(srfA, srfB, &(puv.x), &(puv.y));
+                 }
++#if defined(__riscos__)
++                // RISC OS port. Where the three surfaces have no good
++                // meeting point near here (two of them nearly tangent, or
++                // the crossing only on a surface's extension), the
++                // refinement can wander a long way off the curve; a split
++                // point there bends the curve out of its surfaces, and
++                // leaves trim outlines that don't close. Keep only a split
++                // that stayed by the segment it was found on.
++                Vector refined = (pi->srf)->PointAt(puv);
++                // An exact curve that lies in the surface (an edge along a
++                // cylinder of the other shell) has no one crossing with it,
++                // and the refinement then stops anywhere: off the curve.
++                if(isExact && !SS_ENV("SOLVESPACE_KEEPFARSPLITS")) {
++                    double ct;
++                    exact.ClosestPointTo(refined, &ct, /*mustConverge=*/true);
++                    if(exact.PointAt(ct).Minus(refined).Magnitude() > 1e-3) {
++                        if(SS_ENV("SOLVESPACE_STEPDEBUG")) {
++                            fprintf(stderr, "Boolean: split point refined off its exact curve, left out\n");
++                        }
++                        pi->tag = 1;
++                        continue;
++                    }
++                }
++                Vector segd = (p->p).Minus(prev.p);
++                double segt = refined.Minus(prev.p).Dot(segd) / segd.MagSquared();
++                double segl = segd.Magnitude();
++                if(!SS_ENV("SOLVESPACE_KEEPFARSPLITS") &&
++                   (segt * segl < -2*SS.ChordTolMm() || (segt - 1) * segl > 2*SS.ChordTolMm())) {
++                    // Slid along the curve past the end of this segment,
++                    // to where the next one crosses (and splits there).
++                    if(SS_ENV("SOLVESPACE_STEPDEBUG")) {
++                        fprintf(stderr, "Boolean: split point refined past its segment, left out\n");
++                    }
++                    pi->tag = 1;
++                    continue;
++                }
++                if(!SS_ENV("SOLVESPACE_KEEPFARSPLITS") &&
++                   refined.DistanceToLine(prev.p, (p->p).Minus(prev.p)) > 2*SS.ChordTolMm()) {
++                    if(SS_ENV("SOLVESPACE_STEPDEBUG")) {
++                        fprintf(stderr, "Boolean: split point refined %.3g mm off its curve, left out\n",
++                                refined.DistanceToLine(prev.p, (p->p).Minus(prev.p)));
++                    }
++                    pi->tag = 1;
++                    continue;
++                }
++#endif
+                 pi->p = (pi->srf)->PointAt(puv);
+             }
+             il.RemoveTagged();
+@@ -494,6 +559,93 @@ void SSurface::EdgeNormalsWithinSurface(Point2d auv, Point2d buv,
+ // also need a pointer to the shell that contains our own surface, since that
+ // contains our original trim curves.
+ //-----------------------------------------------------------------------------
++#if defined(__riscos__)
++// SOLVESPACE_BOOLTRACE="x y z r": say what happens to every edge of a face
++// that has an edge end within r of (x, y, z).
++static bool TraceNear(SSurface *s, const SEdgeList &el) {
++    const char *spec = SS_ENV("SOLVESPACE_BOOLTRACE");
++    if(!spec) return false;
++    double x, y, z, r;
++    if(sscanf(spec, "%lf %lf %lf %lf", &x, &y, &z, &r) != 4) return false;
++    Vector at = Vector::From(x, y, z);
++    for(const SEdge &e : el.l) {
++        for(Vector uv : { e.a, e.b }) {
++            if(s->PointAt(uv.x, uv.y).Minus(at).Magnitude() < r) return true;
++        }
++    }
++    return false;
++}
++static void TraceEdge(SSurface *s, const char *what, const SEdgeList &chain, int a, int b, int c, int d,
++                      bool kept) {
++    const SEdge &f = chain.l[0], &g = chain.l[chain.l.n - 1];
++    Vector p = s->PointAt(f.a.x, f.a.y), q = s->PointAt(g.b.x, g.b.y);
++    fprintf(stderr, "  %s chain of %d: (%.4f %.4f %.4f) to (%.4f %.4f %.4f): shell %d/%d orig %d/%d -> %s\n",
++            what, chain.l.n, p.x, p.y, p.z, q.x, q.y, q.z, a, b, c, d, kept ? "KEPT" : "dropped");
++}
++#endif
++
++#if defined(__riscos__)
++//-----------------------------------------------------------------------------
++// RISC OS port. A chain is classified by one of its edges, the middle one;
++// "they should all be the same". But an edge whose probe lands just where a
++// surface of the other shell is tangent to ours, or on the boundary of a
++// face lying in ours, can come out wrong, and then a whole chain is kept or
++// dropped wrongly (a pocket floor dropped next to a tangent arc). So for a
++// chain of three or more edges, two more edges are classified too, and the
++// answer two of the three agree on is taken.
++//-----------------------------------------------------------------------------
++static void VoteChainClass(SSurface *ret, SEdgeList *chain, SShell *agnst, SShell *into,
++                           SShell *sha, SShell *shb,
++                           SShell::Class *indir, SShell::Class *outdir) {
++    int n = chain->l.n;
++    if(n < 3 || SS_ENV("SOLVESPACE_NOVOTE")) return;
++    int idx[2] = { n/4, (3*n)/4 };
++    if(idx[0] == n/2) idx[0] = 0;
++    if(idx[1] == n/2) idx[1] = n - 1;
++    SShell::Class ci[3] = { *indir, SShell::Class::SURF_OUTSIDE, SShell::Class::SURF_OUTSIDE },
++                  co[3] = { *outdir, SShell::Class::SURF_OUTSIDE, SShell::Class::SURF_OUTSIDE };
++    bool okk[3] = { true, false, false };
++    for(int k = 0; k < 2; k++) {
++        SEdge *se = &(chain->l[idx[k]]);
++        Point2d auv = (se->a).ProjectXy(), buv = (se->b).ProjectXy();
++        Vector pt, enin, enout, surfn;
++        ret->EdgeNormalsWithinSurface(auv, buv, &pt, &enin, &enout, &surfn, se->auxA, into, sha, shb);
++        okk[k+1] = agnst->ClassifyEdge(&ci[k+1], &co[k+1], ret->PointAt(auv), ret->PointAt(buv),
++                                       pt, enin, enout, surfn, ret);
++    }
++    if(!okk[1] || !okk[2]) return;
++    if(ci[1] == ci[2] && co[1] == co[2] && (ci[1] != ci[0] || co[1] != co[0])) {
++        if(SS_ENV("SOLVESPACE_STEPDEBUG")) {
++            fprintf(stderr, "Boolean: chain of %d classified %d/%d by two edges, %d/%d by its middle one\n",
++                    n, (int)ci[1], (int)co[1], (int)ci[0], (int)co[0]);
++        }
++        *indir = ci[1];
++        *outdir = co[1];
++    }
++}
++#endif
++
++#if defined(__riscos__)
++//-----------------------------------------------------------------------------
++// RISC OS port. The edge of a chain to classify it by: the middle one, unless
++// that's a sliver (where two nearly equal points met, a few thousandths of a
++// millimetre long): its sides are probed so close to it that the answer is
++// noise. Then the longest edge instead.
++//-----------------------------------------------------------------------------
++static int ClassifyingEdgeOf(SSurface *ret, SEdgeList *chain) {
++    int mid = chain->l.n/2;
++    if(SS_ENV("SOLVESPACE_MIDEDGE")) return mid;
++    auto len = [&](int k) {
++        const SEdge &e = chain->l[k];
++        return ret->PointAt(e.a.x, e.a.y).Minus(ret->PointAt(e.b.x, e.b.y)).Magnitude();
++    };
++    if(len(mid) >= 0.1*SS.ChordTolMm()) return mid;
++    int best = mid;
++    for(int k = 0; k < chain->l.n; k++) if(len(k) > len(best)) best = k;
++    return best;
++}
++#endif
++
+ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+                                        SShell *sha, SShell *shb,
+                                        SShell *into,
+@@ -530,6 +682,12 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+     ret.trim.Clear();
+     // which means that we can't necessarily use the old BSP...
+     SBspUv *origBsp = SBspUv::From(&orig, &ret);
++#if defined(__riscos__)
++    SEdgeList origEdgesXyz = {};
++    for(const SEdge &oe : orig.l) {
++        origEdgesXyz.AddEdge(ret.PointAt(oe.a.x, oe.a.y), ret.PointAt(oe.b.x, oe.b.y), oe.auxA, oe.auxB);
++    }
++#endif
+ 
+     // And now intersect the other shell against us
+     SEdgeList inter = {};
+@@ -593,6 +751,116 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+         }
+     }
+ 
++#if defined(__riscos__)
++    // RISC OS port. Where a plane of the other shell lies in our plane, the
++    // outline of that face bounds the part of us that's kept or removed. Its
++    // edges usually come in as intersection curves with the other shell's
++    // surfaces that cross us; but where one of those meets our plane only
++    // tangentially (a fillet or an arc ending tangent to a flat), no curve is
++    // found, and the outline has a gap. So the coincident face's own edges
++    // that lie on us are added too, both ways round; the classification
++    // keeps the right one, and the duplicates of edges found anyway are
++    // culled.
++    // The same for a curved face of the other shell lying in our curved
++    // face (a groove's inner cylinder on the bore it's cut from): there
++    // "coincident" is tested edge by edge, where it lies on us and the
++    // other face runs on in our surface across it.
++    if(!SS_ENV("SOLVESPACE_NOCOINCEDGES") &&
++       ((degm == 1 && degn == 1) || SS_ENV("SOLVESPACE_CURVEDCOINC"))) {
++        bool planar = (degm == 1 && degn == 1);
++        Vector rmax, rmin;
++        ret.GetAxisAlignedBounding(&rmax, &rmin);
++        int added = 0;
++        for(SSurface &os : agnst->surface) {
++            if(planar) {
++                if(!os.CoincidentWith(&ret, /*sameNormal=*/true) &&
++                   !os.CoincidentWith(&ret, /*sameNormal=*/false)) continue;
++            } else {
++                if(os.degm == 1 && os.degn == 1) continue;
++                Vector omax, omin;
++                os.GetAxisAlignedBounding(&omax, &omin);
++                if(Vector::BoundingBoxesDisjoint(rmax, rmin, omax, omin)) continue;
++            }
++            SEdgeList cel = {};
++            os.MakeEdgesInto(agnst, &cel, MakeAs::XYZ, into);
++            for(SEdge &ce : cel.l) {
++                if(!planar) {
++                    auto onUs = [&](const Vector &q, double tol) {
++                        Point2d quv;
++                        ret.ClosestPointTo(q, &quv, /*mustConverge=*/true);
++                        return ret.PointAt(quv).Minus(q).Magnitude() < tol;
++                    };
++                    Vector cm = ce.a.Plus(ce.b).ScaledBy(0.5);
++                    if(!onUs(ce.a, 1e-5) || !onUs(ce.b, 1e-5) || !onUs(cm, SS.ChordTolMm())) continue;
++                    // and the other face runs on in our surface across it
++                    Point2d ouv;
++                    os.ClosestPointTo(cm, &ouv, /*mustConverge=*/true);
++                    Vector tu, tv;
++                    os.TangentsAt(ouv.x, ouv.y, &tu, &tv);
++                    Vector perp = (tu.Cross(tv)).Cross(ce.b.Minus(ce.a));
++                    if(perp.Magnitude() < 1e-12) continue;
++                    int on = 0;
++                    for(int sgn = -1; sgn <= 1; sgn += 2) {
++                        Vector q = os.PointAt(ouv).Plus(perp.WithMagnitude(sgn*max(2*SS.ChordTolMm(), 0.01)));
++                        Point2d quv;
++                        os.ClosestPointTo(q, &quv, /*mustConverge=*/true);
++                        if(quv.x <= 0 || quv.x >= 1 || quv.y <= 0 || quv.y >= 1) continue;
++                        if(onUs(os.PointAt(quv), 1e-4)) on++;
++                    }
++                    if(on == 0) continue;
++                    // A seam between two faces of the other shell that both
++                    // lie in our surface bounds nothing on us.
++                    hSCurve hcs = { (uint32_t)ce.auxA };
++                    SCurve *cs = into->curve.FindById(hcs);
++                    if(cs) {
++                        SSurface *s1 = cs->GetSurfaceA(sha, shb), *s2 = cs->GetSurfaceB(sha, shb);
++                        SSurface *other = (s1 && s1->h == os.h && &os == s1) ? s2 : s1;
++                        if(other && other != &os && !(other->degm == 1 && other->degn == 1)) {
++                            Point2d xuv;
++                            other->ClosestPointTo(cm, &xuv, /*mustConverge=*/true);
++                            Vector xu, xv;
++                            other->TangentsAt(xuv.x, xuv.y, &xu, &xv);
++                            Vector xp = (xu.Cross(xv)).Cross(ce.b.Minus(ce.a));
++                            bool otherOn = false;
++                            if(xp.Magnitude() > 1e-12) for(int sgn = -1; sgn <= 1; sgn += 2) {
++                                Vector q = other->PointAt(xuv).Plus(xp.WithMagnitude(sgn*max(2*SS.ChordTolMm(), 0.01)));
++                                Point2d quv;
++                                other->ClosestPointTo(q, &quv, /*mustConverge=*/true);
++                                if(quv.x <= 0 || quv.x >= 1 || quv.y <= 0 || quv.y >= 1) continue;
++                                if(onUs(other->PointAt(quv), 1e-4)) otherOn = true;
++                            }
++                            if(otherOn) continue;
++                        }
++                    }
++                }
++                hSCurve hc = { (uint32_t)ce.auxA };
++                SCurve *csc = into->curve.FindById(hc);
++                // Only the edges that aren't already ours or intersection
++                // curves on us (those are in orig or inter already).
++                if(csc == NULL) continue;
++                if(csc->source == SCurve::Source::INTERSECTION) continue;
++                Vector ta = {}, tb = {};
++                ret.ClosestPointTo(ce.a, &(ta.x), &(ta.y));
++                ret.ClosestPointTo(ce.b, &(tb.x), &(tb.y));
++                if(ta.Equals(tb, 1e-9)) continue;
++                // Only where it's inside our own outline.
++                Vector mid = ta.Plus(tb).ScaledBy(0.5);
++                Point2d m2 = { mid.x, mid.y }, dummy = { 0, 0 };
++                SBspUv::Class c = origBsp ? origBsp->ClassifyPoint(m2, dummy, &ret)
++                                          : SBspUv::Class::OUTSIDE;
++                if(c == SBspUv::Class::OUTSIDE) continue;
++                inter.AddEdge(ta, tb, ce.auxA, ce.auxB);
++                inter.AddEdge(tb, ta, ce.auxA, !ce.auxB);
++                added++;
++            }
++            cel.Clear();
++        }
++        if(added > 0 && SS_ENV("SOLVESPACE_STEPDEBUG")) {
++            fprintf(stderr, "Boolean: face I=%d took %d edges from a face lying in it\n", I + dbg_index, added);
++        }
++    }
++#endif
++
+     // Record all the points where more than two edges join, which I will call
+     // the choosing points. If two edges join at a non-choosing point, then
+     // they must either both be kept or both be discarded (since that would
+@@ -620,6 +888,25 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+     // The list of edges to trim our new surface, a combination of edges from
+     // our original and intersecting edge lists.
+     SEdgeList final = {};
++#if defined(__riscos__)
++    bool trace = TraceNear(&ret, orig) || TraceNear(&ret, inter);
++    if(const char *ti = SS_ENV("SOLVESPACE_BOOLTRACEI")) {
++        if(atoi(ti) == I + dbg_index) trace = true;
++    }
++    if(trace) {
++        fprintf(stderr, "TRACE face I=%d (%s, degree %dx%d): %d original edges, %d intersection edges\n",
++                I + dbg_index, opA ? "A" : "B", degm, degn, orig.l.n, inter.l.n);
++        for(const STrimBy &tb : trim) {
++            SCurve *oc = parent->curve.FindById(tb.curve);
++            SCurve *nc = into->curve.FindById(oc->newH);
++            fprintf(stderr, "  trim curve %d (%s, %d pts) -> %d pts, (%.4f %.4f %.4f)-(%.4f %.4f %.4f)\n",
++                    tb.curve.v, oc->isExact ? "exact" : "pwl", oc->pts.n, nc->pts.n,
++                    tb.start.x, tb.start.y, tb.start.z, tb.finish.x, tb.finish.y, tb.finish.z);
++            if(nc->pts.n < 30) for(const SCurvePt &cp : nc->pts)
++                fprintf(stderr, "      (%.4f %.4f %.4f)%s\n", cp.p.x, cp.p.y, cp.p.z, cp.vertex ? " v" : "");
++        }
++    }
++#endif
+ 
+     while(!orig.l.IsEmpty()) {
+         SEdgeList chain = {};
+@@ -627,7 +914,11 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+ 
+         // Arbitrarily choose an edge within the chain to classify; they
+         // should all be the same, though.
++#if defined(__riscos__)
++        se = &(chain.l[ClassifyingEdgeOf(&ret, &chain)]);
++#else
+         se = &(chain.l[chain.l.n/2]);
++#endif
+ 
+         Point2d auv  = (se->a).ProjectXy(),
+                 buv  = (se->b).ProjectXy();
+@@ -651,9 +942,30 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+         {
+             dbp("MakeCopyTrimAgainst: failed to classify orig edge (I=%d)", I+dbg_index);
+         }
+-
+-        if(KeepEdge(type, opA, indir_shell, outdir_shell,
+-                               indir_orig,  outdir_orig))
++#if defined(__riscos__)
++        VoteChainClass(&ret, &chain, agnst, into, sha, shb, &indir_shell, &outdir_shell);
++#endif
++
++        bool keepOrig = KeepEdge(type, opA, indir_shell, outdir_shell,
++                               indir_orig,  outdir_orig);
++#if defined(__riscos__)
++        if(trace) {
++            for(int k = 0; k < chain.l.n; k++) {
++                SEdge *ke = &(chain.l[k]);
++                Point2d ka = (ke->a).ProjectXy(), kb = (ke->b).ProjectXy();
++                Vector kp, kin, kout, kn;
++                ret.EdgeNormalsWithinSurface(ka, kb, &kp, &kin, &kout, &kn, ke->auxA, into, sha, shb);
++                SShell::Class ki = SShell::Class::SURF_OUTSIDE, ko = SShell::Class::SURF_OUTSIDE;
++                bool ok = agnst->ClassifyEdge(&ki, &ko, ret.PointAt(ka), ret.PointAt(kb), kp,
++                                              kin, kout, kn, &ret);
++                fprintf(stderr, "    edge %d at (%.4f %.4f %.4f): %d/%d%s\n", k, kp.x, kp.y, kp.z,
++                        (int)ki, (int)ko, ok ? "" : " (failed)");
++            }
++        }
++        if(trace) TraceEdge(&ret, "orig", chain, (int)indir_shell, (int)outdir_shell,
++                            (int)indir_orig, (int)outdir_orig, keepOrig);
++#endif
++        if(keepOrig)
+         {
+             for(se = chain.l.First(); se; se = chain.l.NextAfter(se)) {
+                 final.AddEdge(se->a, se->b, se->auxA, se->auxB);
+@@ -667,7 +979,11 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+         FindChainAvoiding(&inter, &chain, &choosing);
+ 
+         // Any edge in the chain, same as above.
++#if defined(__riscos__)
++        se = &(chain.l[ClassifyingEdgeOf(&ret, &chain)]);
++#else
+         se = &(chain.l[chain.l.n/2]);
++#endif
+ 
+         Point2d auv = (se->a).ProjectXy(),
+                 buv = (se->b).ProjectXy();
+@@ -684,6 +1000,108 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+ 
+         SBspUv::Class c_this = (origBsp) ? origBsp->ClassifyEdge(auv, buv, &ret) : SBspUv::Class::OUTSIDE;
+ 
++#if defined(__riscos__)
++        // RISC OS port. An intersection curve can run along one of our own
++        // edges (the other shell's surface passes through it: a groove whose
++        // flank continues a face next to ours), but as a coarser polyline,
++        // so it isn't classed as along the edge: its chords cut inside our
++        // outline, and the chain is kept as if it bounded a region there.
++        // Treat a chain whose every point lies within the chord tolerance
++        // of our original outline as along it.
++        if(c_this != SBspUv::Class::EDGE_PARALLEL && !SS_ENV("SOLVESPACE_NOALONGORIG")) {
++            // The other shell's surface this chain came from.
++            SSurface *chainSrf = NULL;
++            {
++                hSCurve hc = { (uint32_t)chain.l[0].auxA };
++                SCurve *csc = into->curve.FindById(hc);
++                if(csc) chainSrf = opA ? csc->GetSurfaceB(sha, shb) : csc->GetSurfaceA(sha, shb);
++            }
++            // The original edge of ours that q lies on (within the chord
++            // tolerance), if any.
++            auto origNear = [&](const Vector &q) -> const SEdge * {
++                for(const SEdge &oe : origEdgesXyz.l) {
++                    Vector d = oe.b.Minus(oe.a);
++                    double t = q.Minus(oe.a).Dot(d) / max(d.MagSquared(), 1e-30);
++                    if(t < -1e-6 || t > 1 + 1e-6) continue;
++                    if(q.DistanceToLine(oe.a, d) < SS.ChordTolMm()) return &oe;
++                }
++                return NULL;
++            };
++            bool along = (chainSrf != NULL);
++            // Its ends must be vertices of our outline.
++            if(along) {
++                Vector ca = ret.PointAt(chain.l[0].a.x, chain.l[0].a.y),
++                       cb = ret.PointAt(chain.l[chain.l.n-1].b.x, chain.l[chain.l.n-1].b.y);
++                bool fa = false, fb = false;
++                for(const SEdge &oe : origEdgesXyz.l) {
++                    if(oe.a.Equals(ca) || oe.b.Equals(ca)) fa = true;
++                    if(oe.a.Equals(cb) || oe.b.Equals(cb)) fb = true;
++                }
++                along = fa && fb;
++                if(trace) fprintf(stderr, "    along: ends on outline %d %d\n", (int)fa, (int)fb);
++            }
++            for(const SEdge &ce : chain.l) {
++                if(!along) break;
++                Vector qa = ret.PointAt(ce.a.x, ce.a.y), qb = ret.PointAt(ce.b.x, ce.b.y),
++                       qm = qa.Plus(qb).ScaledBy(0.5);
++                const SEdge *om = origNear(qm);
++                if(!origNear(qa) || !origNear(qb) || !om) { if(trace) fprintf(stderr, "    along: not near outline\n"); along = false; break; }
++                // And the face on the other side of that edge of ours must
++                // be the other shell's surface itself, there (a surface
++                // that only crosses ours near the edge isn't): then the
++                // chain is just our edge found again.
++                hSCurve hoc = { (uint32_t)om->auxA };
++                SCurve *osc = into->curve.FindById(hoc);
++                if(!osc) { if(trace) fprintf(stderr, "    along: no curve\n"); along = false; break; }
++                SSurface *sa = osc->GetSurfaceA(sha, shb), *sb = osc->GetSurfaceB(sha, shb);
++                SSurface *nb = NULL;
++                if(sa && sa->h != h) nb = sa;
++                if(sb && sb->h != h && (nb == NULL || nb->h == h)) nb = sb;
++                if(nb == NULL || nb == chainSrf) { if(trace) fprintf(stderr, "    along: no neighbour (%p)\n", (void*)nb); along = false; break; }
++                // Step a little way into the neighbouring face from the
++                // edge, and see whether that's on the chain's surface too.
++                Point2d nuv;
++                nb->ClosestPointTo(qm, &nuv, /*mustConverge=*/true);
++                Vector tu, tv;
++                nb->TangentsAt(nuv.x, nuv.y, &tu, &tv);
++                int onIt = 0, tried = 0;
++                // Across the edge, not along it (along it, any surface
++                // through the edge would do). A short step and a shorter one,
++                // as the other surface can end close by.
++                Vector perp = (tu.Cross(tv)).Cross(qb.Minus(qa));
++                for(double step : { max(10*SS.ChordTolMm(), 0.05), max(2*SS.ChordTolMm(), 0.01) })
++                for(int sgn = -1; sgn <= 1; sgn += 2) {
++                    for(Vector dir : { perp }) {
++                        if(dir.Magnitude() < 1e-12) continue;
++                        Vector q = nb->PointAt(nuv.x, nuv.y).Plus(dir.WithMagnitude(sgn*step));
++                        Point2d quv;
++                        nb->ClosestPointTo(q, &quv, /*mustConverge=*/true);
++                        if(quv.x < 0 || quv.x > 1 || quv.y < 0 || quv.y > 1) continue;
++                        q = nb->PointAt(quv);
++                        // only steps off our own face count
++                        Point2d ruv;
++                        ret.ClosestPointTo(q, &ruv, /*mustConverge=*/false);
++                        if(ret.PointAt(ruv).Minus(q).Magnitude() < 1e-4) continue;
++                        tried++;
++                        Point2d cuv;
++                        chainSrf->ClosestPointTo(q, &cuv, /*mustConverge=*/true);
++                        if(chainSrf->PointAt(cuv).Minus(q).Magnitude() < 1e-4) onIt++;
++                    }
++                }
++                if(trace) fprintf(stderr, "    along: neighbour %d vs chain surface %d: %d of %d steps on it\n", nb->h.v, chainSrf->h.v, onIt, tried);
++                if(onIt == 0) { along = false; break; }
++            }
++            if(along) {
++                if(SS_ENV("SOLVESPACE_STEPDEBUG")) {
++                    fprintf(stderr, "Boolean: face I=%d: a chain of %d along its own edge, where the other surface continues the next face, left out\n",
++                            I + dbg_index, chain.l.n);
++                }
++                if(trace) TraceEdge(&ret, "inter (along original outline)", chain, 0, 0, 0, 0, false);
++                chain.Clear();
++                continue;
++            }
++        }
++#endif
+         if(c_this == SBspUv::Class::EDGE_PARALLEL) {
+             // The intersection edge lies exactly along an edge of our
+             // original trim polygon, in the same direction. Whatever trim
+@@ -697,6 +1115,9 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+             // the trim polygon fails to assemble, which shows as a missing
+             // face when several coplanar faces join edge-on-edge across
+             // multiple union steps (issue #1452). Discard it instead.
++#if defined(__riscos__)
++            if(trace) TraceEdge(&ret, "inter (along original edge)", chain, 0, 0, 0, 0, false);
++#endif
+             chain.Clear();
+             continue;
+         }
+@@ -709,9 +1130,17 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+         {
+             dbp("MakeCopyTrimAgainst: failed to classify inter edge (I=%d)", I+dbg_index);
+         }
+-
+-        if(KeepEdge(type, opA, indir_shell, outdir_shell,
+-                               indir_orig,  outdir_orig))
++#if defined(__riscos__)
++        VoteChainClass(&ret, &chain, agnst, into, sha, shb, &indir_shell, &outdir_shell);
++#endif
++
++        bool keepInter = KeepEdge(type, opA, indir_shell, outdir_shell,
++                               indir_orig,  outdir_orig);
++#if defined(__riscos__)
++        if(trace) TraceEdge(&ret, "inter", chain, (int)indir_shell, (int)outdir_shell,
++                            (int)indir_orig, (int)outdir_orig, keepInter);
++#endif
++        if(keepInter)
+         {
+             for(se = chain.l.First(); se; se = chain.l.NextAfter(se)) {
+                 final.AddEdge(se->a, se->b, se->auxA, se->auxB);
+@@ -725,6 +1154,19 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+     // at an edge, so that both surfaces intersect coincident (and both
+     // generate an intersection edge).
+     final.CullExtraneousEdges(/*both=*/true);
++#if defined(__riscos__)
++    // RISC OS port. A curve can reach this face as a single point (a
++    // tangent touch, or two split points that became one); its edge has no
++    // length and joins nothing, and AssemblePolygon then fails on an outline
++    // that is otherwise closed. Drop such edges.
++    if(!SS_ENV("SOLVESPACE_KEEPZEROEDGES")) {
++        final.l.ClearTags();
++        for(SEdge &e : final.l) {
++            if(e.a.Equals(e.b, 1e-9)) e.tag = 1;
++        }
++        final.l.RemoveTagged();
++    }
++#endif
+ 
+     // Use our reassembled edges to trim the new surface.
+     ret.TrimFromEdgeList(&final, /*asUv=*/true);
+@@ -737,6 +1179,35 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+         into->booleanFailed = true;
+         dbp("failed: I=%d, avoid=%d", I+dbg_index, choosing.l.n);
+         DEBUGEDGELIST(&final, &ret);
++#if defined(__riscos__)
++        if(SS_ENV("SOLVESPACE_BOOLDEBUG")) {
++            // Where the outline is open: ends that no other edge meets.
++            std::vector<Vector> ends;
++            for(const SEdge &e : final.l) { ends.push_back(e.a); ends.push_back(e.b); }
++            fprintf(stderr, "BOOL face I=%d: degree %dx%d, %d edges, %d trim curves; open ends:\n",
++                    I+dbg_index, ret.degm, ret.degn, final.l.n, ret.trim.n);
++            if(final.l.n < 40) for(const SEdge &e : final.l) {
++                Vector p = ret.PointAt(e.a.x, e.a.y), q = ret.PointAt(e.b.x, e.b.y);
++                fprintf(stderr, "  edge (%.4f %.4f %.4f)-(%.4f %.4f %.4f)\n", p.x, p.y, p.z, q.x, q.y, q.z);
++            }
++            for(size_t i = 0; i < ends.size(); i++) {
++                int same = 0;
++                double nearest = 1e30;
++                size_t near = i;
++                for(size_t j = 0; j < ends.size(); j++) {
++                    if(j == i) continue;
++                    if(ends[j].Equals(ends[i])) { same++; continue; }
++                    double d = ends[j].Minus(ends[i]).Magnitude();
++                    if(d < nearest) { nearest = d; near = j; }
++                }
++                if(same % 2 == 0) {
++                    Vector p = ret.PointAt(ends[i].x, ends[i].y), q = ret.PointAt(ends[near].x, ends[near].y);
++                    fprintf(stderr, "  uv (%.6f %.6f) xyz (%.4f %.4f %.4f): %d others there; nearest end %.3g in uv, %.3g mm\n",
++                            ends[i].x, ends[i].y, p.x, p.y, p.z, same, nearest, p.Minus(q).Magnitude());
++                }
++            }
++        }
++#endif
+     }
+     poly.Clear();
+ 
+@@ -744,6 +1215,9 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+     final.Clear();
+     inter.Clear();
+     orig.Clear();
++#if defined(__riscos__)
++    origEdgesXyz.Clear();
++#endif
+     return ret;
+ }
+ 
+@@ -847,11 +1321,444 @@ void SShell::MakeFromAssemblyOf(SShell *a, SShell *b) {
+     RewriteSurfaceHandlesForCurves(a, b);
+ }
+ 
++#if defined(__riscos__)
++//-----------------------------------------------------------------------------
++// RISC OS port. Where curves meet, each has to be split at the same point, or
++// the trim polygons don't close ("failed to assemble"). Each curve is split
++// where it crosses the surfaces of the other shell; but the test that finds
++// a crossing misses one that lies exactly on the edge of a surface (a curve
++// in the bottom face of a pocket, crossing the pocket's side where the side
++// meets that face), though the other curve through the same point is split
++// there. So every split point of every curve also splits any other curve
++// that passes through it: a point is taken if it lies on both of that
++// curve's surfaces (so it's on the curve, not just near it) and within the
++// chord tolerance of one of its segments.
++//-----------------------------------------------------------------------------
++void SShell::ShareSplitPoints(SShell *a, SShell *b) {
++    // First, the ends of the intersection curves. Each is found on its own
++    // (where the march started, or the end it reached), and the same point
++    // on the edge it meets is found again when that edge is split; where
++    // the surfaces are nearly tangent the two can disagree by more than
++    // LENGTH_EPS, and then the trim outline doesn't close. The edge's
++    // point is on an exact or already-split curve, so the intersection
++    // curve's end is moved to it.
++    if(SS_ENV("SOLVESPACE_NOSHARESPLITS")) return;
++    // The points where curves were split (their vertices), but not their
++    // ends, which every curve through them has already.
++    std::vector<Vector> splits;
++    for(SCurve &sc : curve) {
++        for(int i = 0; i < sc.pts.n; i++) {
++            if(sc.pts[i].vertex) splits.push_back(sc.pts[i].p);
++        }
++    }
++    if(splits.empty()) return;
++    double tol = SS.ChordTolMm();
++    // (The same as SnapSplitPoints' merge distance.)
++    const double nearTol = SS_ENV("SOLVESPACE_MERGE1E4") ? 1e-4 : max(1e-4, min(1e-3, 0.1*tol));
++    int added = 0;
++    for(SCurve &sc : curve) {
++        if(sc.pts.n < 2) continue;
++        SSurface *srfA = sc.GetSurfaceA(a, b), *srfB = sc.GetSurfaceB(a, b);
++        if(srfA == NULL || srfB == NULL) continue;
++        // The curve's bounding box, a little bigger, to skip most points.
++        Vector lo = sc.pts[0].p, hi = sc.pts[0].p;
++        for(const SCurvePt &cp : sc.pts) {
++            lo = Vector::From(min(lo.x, cp.p.x), min(lo.y, cp.p.y), min(lo.z, cp.p.z));
++            hi = Vector::From(max(hi.x, cp.p.x), max(hi.y, cp.p.y), max(hi.z, cp.p.z));
++        }
++        Vector slop = Vector::From(tol, tol, tol);
++        lo = lo.Minus(slop);
++        hi = hi.Plus(slop);
++        List<SCurvePt> out = {};
++        out.Add(&sc.pts[0]);
++        for(int i = 1; i < sc.pts.n; i++) {
++            Vector p0 = sc.pts[i-1].p, p1 = sc.pts[i].p, d = p1.Minus(p0);
++            double len = d.Magnitude();
++            std::vector<std::pair<double, Vector>> here;
++            if(len > LENGTH_EPS) {
++                for(const Vector &v : splits) {
++                    if(v.OutsideAndNotOn(hi, lo)) continue;
++                    if(v.Equals(p0) || v.Equals(p1)) continue;
++                    // Already split there, near enough (see SnapSplitPoints).
++                    if((sc.pts[i-1].vertex && v.Minus(p0).Magnitude() < nearTol) ||
++                       (sc.pts[i].vertex && v.Minus(p1).Magnitude() < nearTol)) continue;
++                    double t = v.Minus(p0).Dot(d) / (len*len);
++                    if(t * len <= LENGTH_EPS || (1 - t) * len <= LENGTH_EPS) continue;
++                    if(v.DistanceToLine(p0, d) > tol) continue;
++                    // On both surfaces, so on the curve itself.
++                    double u, w;
++                    srfA->ClosestPointTo(v, &u, &w, /*mustConverge=*/false);
++                    if(srfA->PointAt(u, w).Minus(v).Magnitude() > 10*LENGTH_EPS) continue;
++                    srfB->ClosestPointTo(v, &u, &w, /*mustConverge=*/false);
++                    if(srfB->PointAt(u, w).Minus(v).Magnitude() > 10*LENGTH_EPS) continue;
++                    bool dup = false;
++                    for(auto &h : here) if(h.second.Equals(v)) dup = true;
++                    if(!dup) here.push_back({ t, v });
++                }
++            }
++            std::sort(here.begin(), here.end(),
++                      [](const std::pair<double, Vector> &x, const std::pair<double, Vector> &y) {
++                          return x.first < y.first;
++                      });
++            for(auto &h : here) {
++                SCurvePt cp = {};
++                cp.p = h.second;
++                cp.vertex = true;
++                out.Add(&cp);
++                added++;
++            }
++            out.Add(&sc.pts[i]);
++        }
++        if(out.n != sc.pts.n) {
++            sc.pts.Clear();
++            sc.pts = out;
++        } else {
++            out.Clear();
++        }
++    }
++    if(added > 0 && SS_ENV("SOLVESPACE_STEPDEBUG")) {
++        fprintf(stderr, "Boolean: %d split points shared with curves that missed them\n", added);
++    }
++}
++//-----------------------------------------------------------------------------
++// RISC OS port. Then make the ends meet exactly. The ends of the
++// intersection curves are each found on their own (where a march started, or
++// the end it reached), and the same point on the edge they meet is found
++// again when that edge is split; where surfaces are nearly tangent, the two
++// can disagree by more than LENGTH_EPS, and then the trim outline doesn't
++// close.
++//-----------------------------------------------------------------------------
++void SShell::SnapSplitPoints(SShell *a, SShell *b) {
++    if(const char *sd = SS_ENV("SOLVESPACE_SNAPDEBUG")) {
++        double x, y, z;
++        if(sscanf(sd, "%lf %lf %lf", &x, &y, &z) == 3) {
++            Vector at = Vector::From(x, y, z);
++            for(SCurve &sc : curve) for(int i = 0; i < sc.pts.n; i++) {
++                if(sc.pts[i].p.Minus(at).Magnitude() > 0.03) continue;
++                double off = -1;
++                if(sc.isExact) { double t; sc.exact.ClosestPointTo(sc.pts[i].p, &t, false); off = sc.exact.PointAt(t).Minus(sc.pts[i].p).Magnitude(); }
++                fprintf(stderr, "NEAR curve %d %s src %d srf %d/%d pt %d/%d (%.5f %.5f %.5f)%s off %g\n", sc.h.v,
++                        sc.isExact ? "exact" : "pwl", (int)sc.source, sc.surfA.v, sc.surfB.v, i, sc.pts.n,
++                        sc.pts[i].p.x, sc.pts[i].p.y, sc.pts[i].p.z, sc.pts[i].vertex ? " v" : "", off);
++            }
++        }
++    }
++    if(!SS_ENV("SOLVESPACE_NOSNAPENDS")) {
++        // An edge can also be split twice at almost the same place, where
++        // two surfaces of the other shell meet on it and each gives its own
++        // version of the point; the sliver between them classifies as
++        // anything. Keep one of the two: the one an intersection curve ends
++        // on, if either.
++        const double merge = SS_ENV("SOLVESPACE_MERGE1E4") ? 1e-4 : max(1e-4, min(1e-3, 0.1*SS.ChordTolMm()));
++        std::vector<Vector> interEnds;
++        for(SCurve &sc : curve) {
++            if(sc.source != SCurve::Source::INTERSECTION || sc.pts.n < 2) continue;
++            interEnds.push_back(sc.pts[0].p);
++            interEnds.push_back(sc.pts[sc.pts.n - 1].p);
++        }
++        auto isInterEnd = [&](const Vector &v) {
++            for(const Vector &e : interEnds) if(e.Equals(v)) return true;
++            return false;
++        };
++        int merged = 0;
++        std::vector<std::pair<Vector, Vector>> remap;
++        for(SCurve &sc : curve) {
++            if(sc.source == SCurve::Source::INTERSECTION) continue;
++            for(int i = 0; i + 1 < sc.pts.n; i++) {
++                Vector p = sc.pts[i].p, q = sc.pts[i+1].p;
++                double d = p.Minus(q).Magnitude();
++                if(d <= LENGTH_EPS || d >= max(merge, 2*SS.ChordTolMm())) continue;
++                if(!sc.pts[i].vertex || !sc.pts[i+1].vertex) continue;
++                int drop;
++                if(d < merge) {
++                    // Drop the one that isn't a curve end, and preferably
++                    // not where an intersection curve ends.
++                    if(i == 0) drop = i + 1;
++                    else if(i + 1 == sc.pts.n - 1) drop = i;
++                    else drop = (isInterEnd(q) && !isInterEnd(p)) ? i : i + 1;
++                } else {
++                    // Farther apart: only where one of them isn't on the
++                    // curve at all (its refinement went astray) and the
++                    // other is; two good splits this close are left be.
++                    SSurface *sa = sc.GetSurfaceA(a, b), *sb = sc.GetSurfaceB(a, b);
++                    if(sa == NULL || sb == NULL) continue;
++                    auto off = [&](const Vector &v) {
++                        if(sc.isExact) {
++                            double t;
++                            sc.exact.ClosestPointTo(v, &t, /*mustConverge=*/false);
++                            return sc.exact.PointAt(t).Minus(v).Magnitude();
++                        }
++                        double u, w;
++                        sa->ClosestPointTo(v, &u, &w, /*mustConverge=*/true);
++                        double da = sa->PointAt(u, w).Minus(v).Magnitude();
++                        sb->ClosestPointTo(v, &u, &w, /*mustConverge=*/true);
++                        return max(da, sb->PointAt(u, w).Minus(v).Magnitude());
++                    };
++                    double op = off(p), oq = off(q);
++                    if(SS_ENV("SOLVESPACE_MERGEDEBUG"))
++                        fprintf(stderr, "MERGE? curve %d (%s) (%.5f %.5f %.5f) off %g, (%.5f %.5f %.5f) off %g\n", sc.h.v,
++                                sc.isExact ? "exact" : "pwl", p.x, p.y, p.z, op, q.x, q.y, q.z, oq);
++                    if(op > 1e-4 && oq < 1e-5) drop = i;
++                    else if(oq > 1e-4 && op < 1e-5) drop = i + 1;
++                    else continue;
++                }
++                if(drop == 0 || drop == sc.pts.n - 1) continue;
++                remap.push_back({ sc.pts[drop].p, sc.pts[drop == i ? i + 1 : i].p });
++                for(int k = drop; k + 1 < sc.pts.n; k++) sc.pts[k] = sc.pts[k+1];
++                sc.pts.RemoveLast(1);
++                merged++;
++                i -= 2;
++                if(i < -1) i = -1;
++            }
++        }
++        if(merged > 0 && SS_ENV("SOLVESPACE_STEPDEBUG")) {
++            fprintf(stderr, "Boolean: %d near-duplicate split points merged\n", merged);
++        }
++        // The point dropped is the same place on the other curves through
++        // it, so it goes the same way there: they all have to meet.
++        int remapped = 0;
++        for(auto &rm : remap) {
++            for(SCurve &sc : curve) {
++                for(int i = 0; i < sc.pts.n; i++) {
++                    if(!sc.pts[i].p.Equals(rm.first)) continue;
++                    // The ends of the shells' own curves are where their
++                    // faces' trims start and finish: they stay.
++                    if((i == 0 || i == sc.pts.n - 1) &&
++                       sc.source != SCurve::Source::INTERSECTION) continue;
++                    bool nb = (i > 0 && sc.pts[i-1].p.Equals(rm.second)) ||
++                              (i + 1 < sc.pts.n && sc.pts[i+1].p.Equals(rm.second));
++                    if(nb && i > 0 && i + 1 < sc.pts.n) {
++                        for(int k = i; k + 1 < sc.pts.n; k++) sc.pts[k] = sc.pts[k+1];
++                        sc.pts.RemoveLast(1);
++                        i--;
++                    } else if(!nb) {
++                        sc.pts[i].p = rm.second;
++                    }
++                    remapped++;
++                }
++            }
++        }
++        if(remapped > 0 && SS_ENV("SOLVESPACE_STEPDEBUG")) {
++            fprintf(stderr, "Boolean: %d points on other curves moved with them\n", remapped);
++        }
++
++        // A split of an exact edge that isn't on it (its refinement went
++        // astray) is moved to a point near by that is: some other curve
++        // through the same place usually has it right.
++        {
++            std::vector<Vector> all;
++            for(SCurve &sc : curve) {
++                for(int i = 0; i < sc.pts.n; i++) {
++                    if(sc.pts[i].vertex || i == 0 || i == sc.pts.n - 1) all.push_back(sc.pts[i].p);
++                }
++            }
++            int moved = 0;
++            for(SCurve &sc : curve) {
++                if(sc.source == SCurve::Source::INTERSECTION || !sc.isExact) continue;
++                for(int i = 1; i + 1 < sc.pts.n; i++) {
++                    if(!sc.pts[i].vertex) continue;
++                    Vector p = sc.pts[i].p;
++                    double t;
++                    sc.exact.ClosestPointTo(p, &t, /*mustConverge=*/false);
++                    if(sc.exact.PointAt(t).Minus(p).Magnitude() < 1e-4) continue;
++                    // (Shapes from other programs carry their own
++                    // tolerance, often some hundredths of a mm.)
++                    double best = max(2*SS.ChordTolMm(), 0.02);
++                    const Vector *to = NULL;
++                    for(const Vector &v : all) {
++                        double d = v.Minus(p).Magnitude();
++                        if(d >= best || d < LENGTH_EPS) continue;
++                        sc.exact.ClosestPointTo(v, &t, /*mustConverge=*/false);
++                        if(sc.exact.PointAt(t).Minus(v).Magnitude() > 1e-5) continue;
++                        best = d;
++                        to = &v;
++                    }
++                    if(to == NULL) continue;
++                    if(to->Equals(sc.pts[i-1].p) || to->Equals(sc.pts[i+1].p)) {
++                        for(int k = i; k + 1 < sc.pts.n; k++) sc.pts[k] = sc.pts[k+1];
++                        sc.pts.RemoveLast(1);
++                        i--;
++                    } else {
++                        sc.pts[i].p = *to;
++                    }
++                    moved++;
++                }
++            }
++            if(moved > 0 && SS_ENV("SOLVESPACE_STEPDEBUG")) {
++                fprintf(stderr, "Boolean: %d split points off their edge moved onto it\n", moved);
++            }
++        }
++
++        std::vector<Vector> verts;
++        for(SCurve &sc : curve) {
++            if(sc.source == SCurve::Source::INTERSECTION) continue;
++            for(int i = 0; i < sc.pts.n; i++) {
++                if(sc.pts[i].vertex || i == 0 || i == sc.pts.n - 1) verts.push_back(sc.pts[i].p);
++            }
++        }
++        const double snap = max(2*SS.ChordTolMm(), 0.02);
++        int snapped = 0;
++        for(SCurve &sc : curve) {
++            if(sc.source != SCurve::Source::INTERSECTION || sc.pts.n < 2) continue;
++            for(int end = 0; end < 2; end++) {
++                int i = end ? sc.pts.n - 1 : 0;
++                Vector p = sc.pts[i].p;
++                double best = snap;
++                const Vector *to = NULL;
++                bool exact = false;
++                for(const Vector &v : verts) {
++                    if(v.Equals(p)) { exact = true; break; }
++                    double d = v.Minus(p).Magnitude();
++                    if(d < best) { best = d; to = &v; }
++                }
++                if(const char *sd = SS_ENV("SOLVESPACE_SNAPDEBUG")) {
++                    double x, y, z;
++                    if(sscanf(sd, "%lf %lf %lf", &x, &y, &z) == 3 && p.Minus(Vector::From(x, y, z)).Magnitude() < 0.05) {
++                        fprintf(stderr, "SNAP end (%.5f %.5f %.5f) of curve %d (%d pts, srf %d/%d): exact %d, nearest %s at %g\n",
++                                p.x, p.y, p.z, sc.h.v, sc.pts.n, sc.surfA.v, sc.surfB.v, (int)exact,
++                                to ? "vertex" : "none", best);
++                    }
++                }
++                if(exact || to == NULL) continue;
++                // It must be on both of the curve's surfaces, so that it's
++                // this curve's end and not another point close by.
++                if(best > 1e-3) {
++                    SSurface *sa = sc.GetSurfaceA(a, b), *sb = sc.GetSurfaceB(a, b);
++                    if(sa == NULL || sb == NULL) continue;
++                    double u, v;
++                    sa->ClosestPointTo(*to, &u, &v, /*mustConverge=*/true);
++                    if(sa->PointAt(u, v).Minus(*to).Magnitude() > snap) continue;
++                    sb->ClosestPointTo(*to, &u, &v, /*mustConverge=*/true);
++                    if(sb->PointAt(u, v).Minus(*to).Magnitude() > snap) continue;
++                }
++                // Don't fold up a short segment.
++                int j = end ? i - 1 : i + 1;
++                if(sc.pts[j].p.Minus(*to).Magnitude() < 10*LENGTH_EPS) continue;
++                sc.pts[i].p = *to;
++                snapped++;
++            }
++        }
++        if(snapped > 0 && SS_ENV("SOLVESPACE_STEPDEBUG")) {
++            fprintf(stderr, "Boolean: %d intersection curve ends moved onto edge points\n", snapped);
++        }
++    }
++
++    // Last, weld: where three or more surfaces meet at a point, each curve
++    // through it found its own version of the point, and two of them can
++    // differ by a few hundredths of a micrometre more than LENGTH_EPS (an
++    // edge split by one surface, an intersection curve ended by another).
++    // The outlines then don't close there. Points closer than this are made
++    // one; a shell's own curve end (where a trim starts) is never moved, so
++    // that's the one kept if there is one, else the point more curves use.
++    // OPT-IN (SOLVESPACE_WELD): with it the T8 nut's chamfer groove builds,
++    // but reloaded it comes out with the groove mostly uncut (1.4% too much
++    // volume), so it stays off until that's understood.
++    if(SS_ENV("SOLVESPACE_WELD")) {
++        const double wtol = max(1e-4, min(1e-3, 0.1*SS.ChordTolMm()));
++        struct VP { Vector p; int count; bool fixedEnd; };
++        std::vector<VP> vs;
++        for(SCurve &sc : curve) {
++            for(int i = 0; i < sc.pts.n; i++) {
++                bool end = (i == 0 || i == sc.pts.n - 1);
++                if(!end && !sc.pts[i].vertex) continue;
++                bool fixedEnd = end && sc.source != SCurve::Source::INTERSECTION;
++                bool found = false;
++                for(VP &v : vs) {
++                    if(v.p.Equals(sc.pts[i].p)) {
++                        v.count++;
++                        v.fixedEnd = v.fixedEnd || fixedEnd;
++                        found = true;
++                        break;
++                    }
++                }
++                if(!found) vs.push_back({ sc.pts[i].p, 1, fixedEnd });
++            }
++        }
++        std::vector<std::pair<Vector, Vector>> moves;
++        for(size_t i = 0; i < vs.size(); i++) {
++            for(size_t j = i + 1; j < vs.size(); j++) {
++                double d = vs[i].p.Minus(vs[j].p).Magnitude();
++                if(d <= LENGTH_EPS || d >= wtol) continue;
++                if(vs[i].fixedEnd && vs[j].fixedEnd) continue;
++                bool toI;
++                if(vs[i].fixedEnd)      toI = true;
++                else if(vs[j].fixedEnd) toI = false;
++                else                    toI = (vs[i].count >= vs[j].count);
++                if(toI) moves.push_back({ vs[j].p, vs[i].p });
++                else    moves.push_back({ vs[i].p, vs[j].p });
++            }
++        }
++        // A point may be moved onto one that itself moves; follow on.
++        for(auto &mv : moves) {
++            for(int it = 0; it < 4; it++) {
++                bool again = false;
++                for(auto &m2 : moves) {
++                    if(m2.first.Equals(mv.second) && !m2.second.Equals(mv.first)) {
++                        mv.second = m2.second;
++                        again = true;
++                        break;
++                    }
++                }
++                if(!again) break;
++            }
++        }
++        int welded = 0;
++        for(SCurve &sc : curve) {
++            bool changed = false;
++            for(int i = 0; i < sc.pts.n; i++) {
++                bool end = (i == 0 || i == sc.pts.n - 1);
++                if(!end && !sc.pts[i].vertex) continue;
++                if(end && sc.source != SCurve::Source::INTERSECTION) continue;
++                for(auto &mv : moves) {
++                    if(sc.pts[i].p.Equals(mv.first)) {
++                        sc.pts[i].p = mv.second;
++                        changed = true;
++                        welded++;
++                        break;
++                    }
++                }
++            }
++            if(!changed) continue;
++            // Points that are now the same as their neighbour go.
++            for(int i = 1; i < sc.pts.n && sc.pts.n > 2; i++) {
++                if(!sc.pts[i].p.Equals(sc.pts[i-1].p)) continue;
++                int drop = (i == sc.pts.n - 1) ? i - 1 : i;
++                if(drop == 0) continue;
++                for(int k = drop; k + 1 < sc.pts.n; k++) sc.pts[k] = sc.pts[k+1];
++                sc.pts.RemoveLast(1);
++                i--;
++            }
++        }
++        if(welded > 0 && SS_ENV("SOLVESPACE_STEPDEBUG")) {
++            fprintf(stderr, "Boolean: %d points welded to one within %g mm of them\n", welded, wtol);
++        }
++    }
++}
++#endif
++
+ void SShell::MakeFromBoolean(SShell *a, SShell *b, SSurface::CombineAs type) {
+     booleanFailed = false;
+ 
+     a->MakeClassifyingBsps(NULL);
+     b->MakeClassifyingBsps(NULL);
++#if defined(__riscos__)
++    if(SS_ENV("SOLVESPACE_SHELLDUMP")) {
++        for(SShell *sh : { a, b }) {
++            fprintf(stderr, "SHELL %s: %d surfaces, %d curves\n", sh == a ? "A" : "B", sh->surface.n, sh->curve.n);
++            for(SSurface &sf : sh->surface) {
++                fprintf(stderr, "  surface %d %dx%d trims", sf.h.v, sf.degm, sf.degn);
++                for(STrimBy &tb : sf.trim) fprintf(stderr, " %d(%.2f %.2f %.2f>%.2f %.2f %.2f)", tb.curve.v,
++                    tb.start.x, tb.start.y, tb.start.z, tb.finish.x, tb.finish.y, tb.finish.z);
++                fprintf(stderr, "\n");
++            }
++            for(SCurve &c : sh->curve) {
++                Vector p = c.pts[0].p, q = c.pts[c.pts.n-1].p;
++                fprintf(stderr, "  curve %d %s %d pts (%.2f %.2f %.2f)-(%.2f %.2f %.2f) srf %d/%d\n", c.h.v,
++                        c.isExact ? "exact" : "pwl", c.pts.n, p.x, p.y, p.z, q.x, q.y, q.z, c.surfA.v, c.surfB.v);
++            }
++        }
++    }
++#endif
+ 
+     // Copy over all the original curves, splitting them so that a
+     // piecewise linear segment never crosses a surface from the other
+@@ -863,6 +1770,11 @@ void SShell::MakeFromBoolean(SShell *a, SShell *b, SSurface::CombineAs type) {
+     // the surfaces in B (which is all of the intersection curves).
+     a->MakeIntersectionCurvesAgainst(b, this);
+ 
++#if defined(__riscos__)
++    ShareSplitPoints(a, b);
++    SnapSplitPoints(a, b);
++#endif
++
+     for(SCurve &sc : curve) {
+         SSurface *srfA = sc.GetSurfaceA(a, b),
+                  *srfB = sc.GetSurfaceB(a, b);
+diff --git a/src/srf/ratpoly.cpp b/src/srf/ratpoly.cpp
+index 67f24ec..107c7f8 100644
+--- a/src/srf/ratpoly.cpp
++++ b/src/srf/ratpoly.cpp
+@@ -766,8 +766,42 @@ Vector SSurface::ClosestPointOnThisAndSurface(SSurface *srf2, Vector p) {
+         }
+     }
+     if(i >= 10) {
+-        dbp("this and srf, didn't converge, d=%g",
+-            (puv[0].Minus(puv[1])).Magnitude());
++#if defined(__riscos__)
++        // RISC OS port. Updating u and v from the tangents can run away
++        // (a surface whose parameters don't run square to each other, or a
++        // poor first guess), leaving the point far from both surfaces; a
++        // march along the curve then takes steps that miss it, and the
++        // pieces of the curve don't classify. So start again from p, and
++        // each time project afresh onto both surfaces and move to the
++        // nearest point of the line where their tangent planes meet.
++        if(!SS_ENV("SOLVESPACE_NOREPROJECT")) {
++            Vector q = p;
++            for(int k = 0; k < 30; k++) {
++                Vector cp[2], n[2];
++                double d[2];
++                for(j = 0; j < 2; j++) {
++                    (srf[j])->ClosestPointTo(q, &(puv[j]), /*mustConverge=*/true);
++                    cp[j] = (srf[j])->PointAt(puv[j]);
++                    n[j] = (srf[j])->NormalAt(puv[j]).WithMagnitude(1);
++                    d[j] = (n[j]).Dot(cp[j]);
++                }
++                if(SS_ENV("SOLVESPACE_REPROJDEBUG"))
++                    fprintf(stderr, "   k%d q(%.5f %.5f %.5f) a uv(%.4f %.4f) %.3g  b uv(%.4f %.4f) %.3g  deg %dx%d %dx%d\n", k, q.x, q.y, q.z,
++                            puv[0].x, puv[0].y, cp[0].Minus(q).Magnitude(), puv[1].x, puv[1].y, cp[1].Minus(q).Magnitude(),
++                            srf[0]->degm, srf[0]->degn, srf[1]->degm, srf[1]->degn);
++                if((cp[0]).Equals(cp[1], RATPOLY_EPS)) {
++                    return (cp[0]).Plus(cp[1]).ScaledBy(0.5);
++                }
++                Vector dir = (n[0]).Cross(n[1]);
++                if(dir.Magnitude() < 1e-9) break;
++                Vector p0 = Vector::AtIntersectionOfPlanes(n[0], d[0], n[1], d[1]);
++                q = q.ClosestPointOnLine(p0, dir);
++            }
++        }
++#endif
++        dbp("this and srf, didn't converge, d=%g, gap %g mm",
++            (puv[0].Minus(puv[1])).Magnitude(),
++            (srf[0])->PointAt(puv[0]).Minus((srf[1])->PointAt(puv[1])).Magnitude());
+     }
+ 
+     // If this converged, then the two points are actually equal.
+diff --git a/src/srf/raycast.cpp b/src/srf/raycast.cpp
+index 1b3b319..7b22d25 100644
+--- a/src/srf/raycast.cpp
++++ b/src/srf/raycast.cpp
+@@ -367,6 +367,24 @@ void SSurface::AllPointsIntersecting(Vector a, Vector b,
+         // And that it lies inside our trim region
+         Point2d dummy = { 0, 0 };
+         SBspUv::Class c = (bsp) ? bsp->ClassifyPoint(puv, dummy, this) : SBspUv::Class::OUTSIDE;
++#if defined(__riscos__)
++        if(const char *rd = SS_ENV("SOLVESPACE_RAYDEBUG")) {
++            double x, y, z;
++            if(sscanf(rd, "%lf %lf %lf", &x, &y, &z) == 3 && pxyz.Minus(Vector::From(x, y, z)).Magnitude() < 0.01) {
++                Point2d cuv;
++                ClosestPointTo(pxyz, &cuv, true);
++                fprintf(stderr, "RAY hit (%.4f %.4f %.4f) surface %d uv (%.6f %.6f) class %d; converged uv (%.6f %.6f) class %d, edge dist %g\n",
++                        pxyz.x, pxyz.y, pxyz.z, h.v, puv.x, puv.y, (int)c, cuv.x, cuv.y,
++                        bsp ? (int)bsp->ClassifyPoint(cuv, dummy, this) : -1,
++                        bsp ? bsp->MinimumDistanceToEdge(cuv, this) : -1.0);
++                fprintf(stderr, "    ctrl rows: (%.3f %.3f %.3f) (%.3f %.3f %.3f) / (%.3f %.3f %.3f) (%.3f %.3f %.3f) deg %dx%d\n",
++                        ctrl[0][0].x, ctrl[0][0].y, ctrl[0][0].z, ctrl[0][degn].x, ctrl[0][degn].y, ctrl[0][degn].z,
++                        ctrl[degm][0].x, ctrl[degm][0].y, ctrl[degm][0].z, ctrl[degm][degn].x, ctrl[degm][degn].y, ctrl[degm][degn].z, degm, degn);
++                for(STrimBy &tb : trim) fprintf(stderr, "    trim %d (%.3f %.3f %.3f)>(%.3f %.3f %.3f)%s\n", tb.curve.v,
++                        tb.start.x, tb.start.y, tb.start.z, tb.finish.x, tb.finish.y, tb.finish.z, tb.backwards ? " bw" : "");
++            }
++        }
++#endif
+         if(trimmed && c == SBspUv::Class::OUTSIDE) {
+             continue;
+         }
+@@ -442,7 +460,7 @@ static const double Random[8] = {1.278, 5.0103, 9.427, -2.331, 7.13, 2.954, 5.03
+ // the face perpendicular to the shell's edge, is returned in f.
+ //-----------------------------------------------------------------------------
+ static double ProbeTangentFace(SSurface *srf, Vector p, Vector inter_edge_n,
+-                               Vector nu, Vector *f, bool *flat)
++                               Vector nu, Vector *f, bool *flat, SSurface *ownSrf = NULL)
+ {
+     // Probe at a small fraction of the face's own size, so that the deviation
+     // of a curved face is well above numerical noise no matter the model's
+@@ -461,6 +479,44 @@ static double ProbeTangentFace(SSurface *srf, Vector p, Vector inter_edge_n,
+     srf->ClosestPointTo(p.Plus(*f), &fuv, /*mustConverge=*/false);
+     double dev = ((srf->PointAt(fuv)).Minus(p)).Dot(nu);
+     *flat = fabs(dev) < max(LENGTH_EPS, 1e-3 * f->Magnitude());
++#if defined(__riscos__)
++    // RISC OS port. Our own surface may be curved too, and the shell's face
++    // the very same surface (a cylinder fitted inside a bore of the same
++    // radius): then the face curves away from our tangent plane exactly as
++    // we do, and lies on us, not beside us. Measure from our surface, not
++    // from its tangent plane.
++    if(ownSrf && !(ownSrf->degm == 1 && ownSrf->degn == 1) && !SS_ENV("SOLVESPACE_NOCURVEDCOINC")) {
++        Vector q = srf->PointAt(fuv);
++        Point2d ouv;
++        ownSrf->ClosestPointTo(q, &ouv, /*mustConverge=*/true);
++        Vector oq = ownSrf->PointAt(ouv);
++        double tol = max(LENGTH_EPS, 1e-3 * f->Magnitude());
++        if(SS_ENV("SOLVESPACE_PROBEDEBUG"))
++            fprintf(stderr, "PROBE on-own p (%.4f %.4f %.4f) |f| %g dev %g, face point off ours by %g (tol %g)\n",
++                    p.x, p.y, p.z, f->Magnitude(), dev, oq.Minus(q).Magnitude(), tol);
++        if(oq.Minus(q).Magnitude() < tol) {
++            *flat = true;
++            return oq.Minus(p).Dot(nu) - dev;
++        }
++        // The face may lie past the edge of our patch (our edge is on its
++        // boundary). Our surface's own deviation from its tangent plane the
++        // same distance the other way, inside our patch, stands in for it:
++        // for the surfaces of extrusion and revolution SolveSpace makes,
++        // that's the same.
++        ownSrf->ClosestPointTo(p.Minus(*f), &ouv, /*mustConverge=*/true);
++        oq = ownSrf->PointAt(ouv);
++        if(SS_ENV("SOLVESPACE_PROBEDEBUG"))
++            fprintf(stderr, "PROBE p (%.4f %.4f %.4f) f (%.4f %.4f %.4f) dev %g; mirror dist %g vs %g, odev %g\n",
++                    p.x, p.y, p.z, f->x, f->y, f->z, dev, oq.Minus(p).Magnitude(), f->Magnitude(), oq.Minus(p).Dot(nu));
++        if(fabs(oq.Minus(p).Magnitude() - f->Magnitude()) < 0.1 * f->Magnitude()) {
++            double odev = oq.Minus(p).Dot(nu);
++            if(fabs(odev - dev) < tol) {
++                *flat = true;
++                return dev - odev;
++            }
++        }
++    }
++#endif
+     return dev;
+ }
+ 
+@@ -485,7 +541,36 @@ static SShell::Class MeasureRegion(SShell::Class c, SSurface *srf,
+     edgeSrf->ClosestPointTo(p.Plus(edge_n), &quv, /*mustConverge=*/false);
+     Vector q = edgeSrf->PointAt(quv);
+     srf->ClosestPointTo(q, &suv, /*mustConverge=*/false);
++#if defined(__riscos__)
++    // RISC OS port. srf is one patch of a surface (a quarter of a cone, say)
++    // and our edge can end on the patch's edge: then q, a little way along
++    // edge_n, can lie beyond the patch, its closest point is clamped to the
++    // patch's edge, and the distance measured says nothing about which side
++    // of the whole surface q is on. Keep c then.
++    if(!SS_ENV("SOLVESPACE_STRICTMEASURE")) {
++        Vector sp = srf->PointAt(suv);
++        Vector off = q.Minus(sp);
++        Vector sn = srf->NormalAt(suv).WithMagnitude(1);
++        // The part of the offset that isn't along the normal: if it's much
++        // more than nothing, q's foot is on the patch's edge, not under it.
++        double lateral = off.Minus(sn.ScaledBy(off.Dot(sn))).Magnitude();
++        if(lateral > 0.1*edge_n.Magnitude()) return c;
++    }
++#endif
+     double d = (q.Minus(srf->PointAt(suv))).Dot(srf->NormalAt(suv).WithMagnitude(1));
++#if defined(__riscos__)
++    // RISC OS port. Our edge is a chord of the true intersection curve, so
++    // its middle p can itself be off srf by up to the chord tolerance, the
++    // same as the distance the sides are probed at; then both probes can
++    // land on the same side of srf. What tells the side is where the probe
++    // lies relative to where the edge does, so take p's own offset away.
++    if(!SS_ENV("SOLVESPACE_STRICTMEASURE")) {
++        Point2d puv;
++        srf->ClosestPointTo(p, &puv, /*mustConverge=*/false);
++        double d0 = (p.Minus(srf->PointAt(puv))).Dot(srf->NormalAt(puv).WithMagnitude(1));
++        if(fabs(d0) > LENGTH_EPS && fabs(d0) < 2*edge_n.Magnitude()) d -= d0;
++    }
++#endif
+     if(fabs(d) < LENGTH_EPS/100) return c;
+     return (d > 0) ? SShell::Class::SURF_OUTSIDE : SShell::Class::SURF_INSIDE;
+ }
+@@ -520,7 +605,16 @@ bool SShell::ClassifyEdge(Class *indir, Class *outdir,
+                 if(edge_inters < 2) {
+                     // Edge-on-edge case
+                     Point2d pm;
++#if defined(__riscos__)
++                    // RISC OS port: converged, so that the normal is good to
++                    // far better than DOTP_TOL; five Newton steps from a
++                    // coarse guess on a rational surface (a cylinder's
++                    // quarter) tilt it by 0.1 degree, and a face that lies
++                    // on ours then isn't taken as tangent to it.
++                    srf.ClosestPointTo(p,  &pm, /*mustConverge=*/!SS_ENV("SOLVESPACE_LOOSEEDGENORMAL"));
++#else
+                     srf.ClosestPointTo(p,  &pm, /*mustConverge=*/false);
++#endif
+                     // A vector normal to the surface, at the intersection point
+                     inter_surf_n[edge_inters] = srf.NormalAt(pm);
+                     // A vector normal to the intersecting edge (but within the
+@@ -536,10 +630,26 @@ bool SShell::ClassifyEdge(Class *indir, Class *outdir,
+         }
+     }
+ 
++    if(SS_ENV("SOLVESPACE_CLASSDEBUG") && edge_inters > 0) {
++        double x, y, z;
++        if(sscanf(SS_ENV("SOLVESPACE_CLASSDEBUG"), "%lf %lf %lf", &x, &y, &z) == 3 && p.Minus(Vector::From(x, y, z)).Magnitude() < 0.05)
++            fprintf(stderr, "CLASS edge-on-edge p (%.6f %.6f %.6f) edge_inters %d\n", p.x, p.y, p.z, edge_inters);
++    }
+     if(edge_inters == 2) {
+         //! @todo make this use the appropriate curved normals
+         double dotp[2];
+         for(int i = 0; i < 2; i++) {
++#if defined(__riscos__)
++            // RISC OS port: edge_n_out is worked out in our (u, v), and on a
++            // curved surface it isn't quite in our tangent plane (a 0.1
++            // degree tilt on a cylinder quarter): enough to miss DOTP_TOL
++            // where the shell's face lies on ours. The tilt says nothing
++            // about the shell, so measure with it taken out.
++            if(!SS_ENV("SOLVESPACE_LOOSEEDGENORMAL") && surf_n.MagSquared() > 0) {
++                Vector en = edge_n_out.Minus(surf_n.ScaledBy(edge_n_out.Dot(surf_n) / surf_n.MagSquared()));
++                dotp[i] = en.DirectionCosineWith(inter_surf_n[i]);
++            } else
++#endif
+             dotp[i] = edge_n_out.DirectionCosineWith(inter_surf_n[i]);
+         }
+ 
+@@ -550,6 +660,10 @@ bool SShell::ClassifyEdge(Class *indir, Class *outdir,
+             swap(inter_srf[0],    inter_srf[1]);
+         }
+ 
++        if(SS_ENV("SOLVESPACE_PROBEDEBUG"))
++            fprintf(stderr, "EOE p (%.4f %.4f %.4f) dotp %g %g surf_n (%.3f %.3f %.3f) n0 (%.3f %.3f %.3f) n1 (%.3f %.3f %.3f) out (%.3f %.3f %.3f)\n",
++                    p.x, p.y, p.z, dotp[0], dotp[1], surf_n.x, surf_n.y, surf_n.z, inter_surf_n[0].x, inter_surf_n[0].y, inter_surf_n[0].z,
++                    inter_surf_n[1].x, inter_surf_n[1].y, inter_surf_n[1].z, edge_n_out.x, edge_n_out.y, edge_n_out.z);
+         // The class of the side of our edge that face 0 extends into, when
+         // face 0 lies in our tangent plane at p and face 1 does not. That's
+         // coincident with the shell if face 0 really is coincident with our
+@@ -568,7 +682,7 @@ bool SShell::ClassifyEdge(Class *indir, Class *outdir,
+             Vector f;
+             bool   flat;
+             double dev = ProbeTangentFace(inter_srf[0], p, inter_edge_n[0],
+-                                          surf_n.WithMagnitude(1), &f, &flat);
++                                          surf_n.WithMagnitude(1), &f, &flat, edgeSrf);
+             if(!flat) {
+                 // As in the both-tangent case below: our edge is on the
+                 // shell's material side of face 0 iff face 0 curves away
+@@ -596,7 +710,7 @@ bool SShell::ClassifyEdge(Class *indir, Class *outdir,
+             Vector nu = surf_n.WithMagnitude(1);
+             for(int i = 0; i < 2; i++) {
+                 dev[i] = ProbeTangentFace(inter_srf[i], p, inter_edge_n[i], nu,
+-                                          &f[i], &flat[i]);
++                                          &f[i], &flat[i], edgeSrf);
+             }
+             Class *dir[2] = { indir, outdir };
+             Vector  en[2] = { edge_n_in, edge_n_out };
+@@ -743,6 +857,11 @@ bool SShell::ClassifyEdge(Class *indir, Class *outdir,
+         return true;
+     }
+ 
++    if(const char *cd = SS_ENV("SOLVESPACE_CLASSDEBUG")) {
++        double x, y, z;
++        if(sscanf(cd, "%lf %lf %lf", &x, &y, &z) == 3 && p.Minus(Vector::From(x, y, z)).Magnitude() < 0.05)
++            fprintf(stderr, "CLASS start p (%.6f %.6f %.6f) edge_inters %d\n", p.x, p.y, p.z, edge_inters);
++    }
+     if(edge_inters != 0) dbp("bad, edge_inters=%d", edge_inters);
+ 
+     // Next, check for edge-on-surface. The ray-casting for edge-inside-shell
+@@ -751,15 +870,65 @@ bool SShell::ClassifyEdge(Class *indir, Class *outdir,
+     // the additional error from the line intersection.
+ 
+     for(SSurface &srf : surface) {
++#if defined(__riscos__)
++        // (See below: an edge a little off a face still counts as on it.)
++        if(SS_ENV("SOLVESPACE_STRICTONFACE")) {
++            if(srf.LineEntirelyOutsideBbox(ea, eb, /*asSegment=*/true)) continue;
++        } else {
++            Vector bmax, bmin;
++            srf.GetAxisAlignedBounding(&bmax, &bmin);
++            Vector slop = Vector::From(1e-3, 1e-3, 1e-3);
++            if(p.OutsideAndNotOn(bmax.Plus(slop), bmin.Minus(slop)) &&
++               srf.LineEntirelyOutsideBbox(ea, eb, /*asSegment=*/true)) continue;
++        }
++#else
+         if(srf.LineEntirelyOutsideBbox(ea, eb, /*asSegment=*/true)) continue;
++#endif
+ 
+         Point2d puv;
+         srf.ClosestPointTo(p, &(puv.x), &(puv.y), /*mustConverge=*/false);
+         Vector pp = srf.PointAt(puv);
+ 
++#if defined(__riscos__)
++        // RISC OS port. An edge whose ends were moved to meet another
++        // curve's (see SShell::SnapSplitPoints) can lie a little off the
++        // face it runs along, by far less than the distance its two sides
++        // are probed at but more than LENGTH_EPS. Then the ray cast below
++        // classifies only the edge's own point, and gives both sides the
++        // same class. Take it as on the face if it's within a tenth of the
++        // probe distance.
++        double onTol = LENGTH_EPS;
++        if(!SS_ENV("SOLVESPACE_STRICTONFACE")) {
++            onTol = max(LENGTH_EPS, 1.2*min(edge_n_in.Magnitude(), edge_n_out.Magnitude()));
++        }
++        // Beyond LENGTH_EPS, only for an edge whose ends are on the face
++        // (a chord of a curve in the face), not one that just passes near.
++        if(onTol > LENGTH_EPS && (pp.Minus(p)).Magnitude() > LENGTH_EPS) {
++            bool endsOn = true;
++            for(Vector e : { ea, eb }) {
++                Point2d euv;
++                srf.ClosestPointTo(e, &(euv.x), &(euv.y), /*mustConverge=*/false);
++                if(srf.PointAt(euv).Minus(e).Magnitude() > 1e-3) endsOn = false;
++            }
++            if(!endsOn) onTol = LENGTH_EPS;
++        }
++        if(const char *cd = SS_ENV("SOLVESPACE_CLASSDEBUG")) {
++            double x, y, z;
++            if(sscanf(cd, "%lf %lf %lf", &x, &y, &z) == 3 && p.Minus(Vector::From(x, y, z)).Magnitude() < 0.05)
++                fprintf(stderr, "CLASS p (%.6f %.6f %.6f) srf %d dist %g onTol %g probe %g\n", p.x, p.y, p.z, srf.h.v,
++                        pp.Minus(p).Magnitude(), onTol, edge_n_in.Magnitude());
++        }
++        if((pp.Minus(p)).Magnitude() > onTol) continue;
++#else
+         if((pp.Minus(p)).Magnitude() > LENGTH_EPS) continue;
++#endif
+         Point2d dummy = { 0, 0 };
+         SBspUv::Class c = (srf.bsp) ? srf.bsp->ClassifyPoint(puv, dummy, &srf) : SBspUv::Class::OUTSIDE;
++        if(const char *cd = SS_ENV("SOLVESPACE_CLASSDEBUG")) {
++            double x, y, z;
++            if(sscanf(cd, "%lf %lf %lf", &x, &y, &z) == 3 && p.Minus(Vector::From(x, y, z)).Magnitude() < 0.05)
++                fprintf(stderr, "CLASS on srf %d: uv (%.5f %.5f) bsp class %d\n", srf.h.v, puv.x, puv.y, (int)c);
++        }
+         if(c == SBspUv::Class::OUTSIDE) continue;
+ 
+         // Edge-on-face (unless edge-on-edge above superseded)
+@@ -772,8 +941,72 @@ bool SShell::ClassifyEdge(Class *indir, Class *outdir,
+ 
+         *indir  = ClassifyRegion(edge_n_in,  surf_n_in,  surf_n);
+         *outdir = ClassifyRegion(edge_n_out, surf_n_out, surf_n);
++#if defined(__riscos__)
++        // RISC OS port. Measuring is for where the surfaces are nearly
++        // tangent and the normals can't tell the side. Where they cross at
++        // a clear angle the normals can, and a measurement then only adds
++        // the error of our edge being a chord of the curve (see above).
++        if(SS_ENV("SOLVESPACE_STRICTMEASURE") ||
++           fabs(edge_n_in.DirectionCosineWith(surf_n_in)) < 0.3) {
++            *indir  = MeasureRegion(*indir,  &srf, edgeSrf, p, edge_n_in);
++        }
++        if(SS_ENV("SOLVESPACE_STRICTMEASURE") ||
++           fabs(edge_n_out.DirectionCosineWith(surf_n_out)) < 0.3) {
++            *outdir = MeasureRegion(*outdir, &srf, edgeSrf, p, edge_n_out);
++        }
++        // RISC OS port. Where our surface and srf are the same curved
++        // surface here (a tool's cylinder lying on a bore that another
++        // program made as B-spline strips), the side regions lie on srf, but
++        // the chord our edge is, and the strips' small departure from the
++        // true cylinder, tilt the probes enough that the normals (and the
++        // measurement) call them inside or outside, at random. So a side
++        // whose probe point, taken on our surface, lies on srf within its
++        // trim, with the normals parallel, is coincident.
++        // (The face lying in ours on that side may be another one: our
++        // edge runs along the border between srf, which it lies on, and a
++        // face of the same surface as ours, e.g. the crest of a thread.)
++        if(!SS_ENV("SOLVESPACE_NOCURVEDCOINCCLASS") && edgeSrf &&
++           !(edgeSrf->degm == 1 && edgeSrf->degn == 1)) {
++            Class *dir[2] = { indir, outdir };
++            Vector en[2] = { edge_n_in, edge_n_out };
++            for(int k = 0; k < 2; k++) {
++                Point2d quv;
++                edgeSrf->ClosestPointTo(p.Plus(en[k]), &quv, /*mustConverge=*/true);
++                Vector q = edgeSrf->PointAt(quv);
++                Vector n1 = edgeSrf->NormalAt(quv);
++                double tol = max(1e-3, 0.02*en[k].Magnitude());
++                for(SSurface &os : surface) {
++                    if(os.degm == 1 && os.degn == 1) continue;
++                    Vector bmax, bmin;
++                    os.GetAxisAlignedBounding(&bmax, &bmin);
++                    Vector sl = Vector::From(tol, tol, tol);
++                    if(q.OutsideAndNotOn(bmax.Plus(sl), bmin.Minus(sl))) continue;
++                    Point2d suv;
++                    os.ClosestPointTo(q, &suv, /*mustConverge=*/true);
++                    Vector qs = os.PointAt(suv);
++                    if(q.Minus(qs).Magnitude() > tol) continue;
++                    Vector n2 = os.NormalAt(suv);
++                    if(fabs(n1.DirectionCosineWith(n2)) < 0.999) continue;
++                    Point2d dm = { 0, 0 };
++                    SBspUv::Class qc = os.bsp ? os.bsp->ClassifyPoint(suv, dm, &os) : SBspUv::Class::OUTSIDE;
++                    if(qc == SBspUv::Class::OUTSIDE) continue;
++                    *dir[k] = (surf_n.Dot(n2) > 0) ? Class::SURF_COINC_SAME : Class::SURF_COINC_OPP;
++                    break;
++                }
++            }
++        }
++#else
+         *indir  = MeasureRegion(*indir,  &srf, edgeSrf, p, edge_n_in);
+         *outdir = MeasureRegion(*outdir, &srf, edgeSrf, p, edge_n_out);
++#endif
++        if(const char *cd = SS_ENV("SOLVESPACE_CLASSDEBUG")) {
++            double x, y, z;
++            if(sscanf(cd, "%lf %lf %lf", &x, &y, &z) == 3 && p.Minus(Vector::From(x, y, z)).Magnitude() < 0.05)
++                fprintf(stderr, "CLASS edge on face %d: %d/%d (by normals %d/%d) ea (%.4f %.4f %.4f) eb (%.4f %.4f %.4f) in (%.4f %.4f %.4f) out (%.4f %.4f %.4f) nin (%.3f %.3f %.3f) nout (%.3f %.3f %.3f)\n", srf.h.v, (int)*indir, (int)*outdir,
++                        (int)ClassifyRegion(edge_n_in, surf_n_in, surf_n), (int)ClassifyRegion(edge_n_out, surf_n_out, surf_n),
++                        ea.x, ea.y, ea.z, eb.x, eb.y, eb.z, edge_n_in.x, edge_n_in.y, edge_n_in.z, edge_n_out.x, edge_n_out.y, edge_n_out.z,
++                        surf_n_in.x, surf_n_in.y, surf_n_in.z, surf_n_out.x, surf_n_out.y, surf_n_out.z);
++        }
+         return true;
+     }
+ 
 diff --git a/src/srf/surface.cpp b/src/srf/surface.cpp
-index 8a179a1..6dd51cd 100644
+index 8a179a1..f58b72f 100644
 --- a/src/srf/surface.cpp
 +++ b/src/srf/surface.cpp
-@@ -515,6 +515,29 @@ void SSurface::TriangulateInto(SShell *shell, SMesh *sm) {
+@@ -247,6 +247,7 @@ bool SSurface::LineEntirelyOutsideBbox(Vector a, Vector b, bool asSegment) const
+ void SSurface::MakeTrimEdgesInto(SEdgeList *sel, MakeAs flags,
+                                  SCurve *sc, STrimBy *stb)
+ {
++
+     Vector prev = {};
+     bool inCurve = false, empty = true;
+     double u = 0, v = 0;
+@@ -261,6 +262,35 @@ void SSurface::MakeTrimEdgesInto(SEdgeList *sel, MakeAs flags,
+         last = sc->pts.n - 1;
+         increment = 1;
+     }
++#if defined(__riscos__)
++    // RISC OS port. A trim made from the Boolean's edge list gets its start
++    // and finish from the face's (u, v) (see TrimFromEdgeList); where the
++    // curve point there is a little off the face (a shape from another
++    // program, or a point moved to meet another curve's), those don't equal
++    // any point of the curve, and the trim comes out empty. Then take the
++    // curve's points nearest to them.
++    int startAt = -1, finishAt = -1;
++    if(!SS_ENV("SOLVESPACE_STRICTTRIMS")) {
++        bool sExact = false, fExact = false;
++        for(int k = 0; k < sc->pts.n; k++) {
++            if(sc->pts[k].p.Equals(stb->start))  sExact = true;
++            if(sc->pts[k].p.Equals(stb->finish)) fExact = true;
++        }
++        if(!sExact || !fExact) {
++            double ds = VERY_POSITIVE, df = VERY_POSITIVE;
++            int is = -1, jf = -1;
++            for(int k = 0; k < sc->pts.n; k++) {
++                double d = sc->pts[k].p.Minus(stb->start).Magnitude();
++                if(d < ds) { ds = d; is = k; }
++                d = sc->pts[k].p.Minus(stb->finish).Magnitude();
++                if(d < df) { df = d; jf = k; }
++            }
++            double lim = max(0.05, 2*SS.ChordTolMm());
++            if(!sExact && ds < lim) startAt = is;
++            if(!fExact && df < lim) finishAt = jf;
++        }
++    }
++#endif
+     for(i = first; i != (last + increment); i += increment) {
+         Vector tpt, *pt = &(sc->pts[i].p);
+ 
+@@ -278,8 +308,13 @@ void SSurface::MakeTrimEdgesInto(SEdgeList *sel, MakeAs flags,
+ 
+         prev = tpt;     // either uv or xyz, depending on flags
+ 
++#if defined(__riscos__)
++        if(pt->Equals(stb->start) || i == startAt) inCurve = true;
++        if(pt->Equals(stb->finish) || i == finishAt) inCurve = false;
++#else
+         if(pt->Equals(stb->start)) inCurve = true;
+         if(pt->Equals(stb->finish)) inCurve = false;
++#endif
+     }
+     if(inCurve) dbp("trim was unterminated");
+     if(empty)   dbp("trim was empty");
+@@ -294,6 +329,9 @@ void SSurface::MakeTrimEdgesInto(SEdgeList *sel, MakeAs flags,
+ void SSurface::MakeEdgesInto(SShell *shell, SEdgeList *sel, MakeAs flags,
+                              SShell *useCurvesFrom)
+ {
++#if defined(__riscos__)
++    int firstEdge = sel->l.n;
++#endif
+     STrimBy *stb;
+     for(stb = trim.First(); stb; stb = trim.NextAfter(stb)) {
+         SCurve *sc = shell->curve.FindById(stb->curve);
+@@ -308,7 +346,78 @@ void SSurface::MakeEdgesInto(SShell *shell, SEdgeList *sel, MakeAs flags,
+ 
+         MakeTrimEdgesInto(sel, flags, sc, stb);
+     }
++#if defined(__riscos__)
++    if(flags == MakeAs::UV) FixDegenerateUv(sel, firstEdge);
++#endif
++}
++
++#if defined(__riscos__)
++//-----------------------------------------------------------------------------
++// RISC OS port. Where the surface collapses to a point (the apex of a cone
++// made by revolving a line that meets the axis), every u (or v) there is the
++// same point, and ClosestPointTo gives one fixed (u, v) for it. A trim edge
++// to the apex then runs to that one uv point, straight across the face in
++// uv: the outline cuts the face in two, and points in the far half are
++// taken as outside it. So at such a point the free parameter is taken from
++// the other end of the edge instead, and the gap that leaves along the
++// collapsed side is closed with an edge of the trim that ends there (whose
++// ends are the same point in xyz, so the trim's ends don't change).
++//-----------------------------------------------------------------------------
++void SSurface::FixDegenerateUv(SEdgeList *sel, int firstEdge) {
++    if(SS_ENV("SOLVESPACE_NODEGENUV")) return;
++    if(degm == 1 && degn == 1) return;
++    // Which sides collapse: u = 0, u = 1 (all of v the same point), v = 0, v = 1.
++    bool u0 = true, u1 = true, v0 = true, v1 = true;
++    for(int j = 1; j <= degn; j++) {
++        if(!ctrl[0][j].Equals(ctrl[0][0])) u0 = false;
++        if(!ctrl[degm][j].Equals(ctrl[degm][0])) u1 = false;
++    }
++    for(int i = 1; i <= degm; i++) {
++        if(!ctrl[i][0].Equals(ctrl[0][0])) v0 = false;
++        if(!ctrl[i][degn].Equals(ctrl[0][degn])) v1 = false;
++    }
++    if(!(u0 || u1 || v0 || v1)) return;
++    Vector apexU0 = ctrl[0][0], apexU1 = ctrl[degm][0], apexV0 = ctrl[0][0], apexV1 = ctrl[0][degn];
++    auto fixEnd = [&](Vector *end, const Vector &other) {
++        Vector p = PointAt(end->x, end->y);
++        if(u0 && p.Equals(apexU0))      { end->x = 0; end->y = other.y; }
++        else if(u1 && p.Equals(apexU1)) { end->x = 1; end->y = other.y; }
++        else if(v0 && p.Equals(apexV0)) { end->y = 0; end->x = other.x; }
++        else if(v1 && p.Equals(apexV1)) { end->y = 1; end->x = other.x; }
++    };
++    int n = sel->l.n;
++    for(int k = firstEdge; k < n; k++) {
++        SEdge *e = &(sel->l[k]);
++        Vector a = e->a, b = e->b;
++        fixEnd(&(e->a), b);
++        fixEnd(&(e->b), a);
++    }
++    // Close the gaps: an edge's end with no edge starting there, at the
++    // collapsed point, joins the start with no edge ending there.
++    std::vector<SEdge> add;
++    for(int k = firstEdge; k < n; k++) {
++        SEdge *e = &(sel->l[k]);
++        Vector p = PointAt(e->b.x, e->b.y);
++        if(!((u0 && p.Equals(apexU0)) || (u1 && p.Equals(apexU1)) ||
++             (v0 && p.Equals(apexV0)) || (v1 && p.Equals(apexV1)))) continue;
++        bool joined = false;
++        for(int m = firstEdge; m < n; m++) if(sel->l[m].a.Equals(e->b)) joined = true;
++        if(joined) continue;
++        for(int m = firstEdge; m < n; m++) {
++            SEdge *f = &(sel->l[m]);
++            if(!PointAt(f->a.x, f->a.y).Equals(p)) continue;
++            bool hasIn = false;
++            for(int q = firstEdge; q < n; q++) if(sel->l[q].b.Equals(f->a)) hasIn = true;
++            if(hasIn) continue;
++            SEdge g = {};
++            g.a = e->b; g.b = f->a; g.auxA = e->auxA; g.auxB = e->auxB;
++            add.push_back(g);
++            break;
++        }
++    }
++    for(SEdge &g : add) sel->AddEdge(g.a, g.b, g.auxA, g.auxB);
+ }
++#endif
+ 
+ //-----------------------------------------------------------------------------
+ // Compute the exact tangent to the intersection curve between two surfaces,
+@@ -515,6 +624,35 @@ void SSurface::TriangulateInto(SShell *shell, SMesh *sm) {
  
      MakeEdgesInto(shell, &el, MakeAs::UV);
  
@@ -593,8 +2302,14 @@ index 8a179a1..6dd51cd 100644
 +    {
 +        SEdgeList elXyz = {};
 +        MakeEdgesInto(shell, &elXyz, MakeAs::XYZ);
++#if defined(__riscos__)
++        // (FixDegenerateUv may have added edges after the trims' own.)
++        if(elXyz.l.n <= el.l.n) {
++            for(int k = 0; k < elXyz.l.n; k++) {
++#else
 +        if(elXyz.l.n == el.l.n) {
 +            for(int k = 0; k < el.l.n; k++) {
++#endif
 +                onCurve[std::make_pair(el.l[k].a.x, el.l[k].a.y)] = elXyz.l[k].a;
 +                onCurve[std::make_pair(el.l[k].b.x, el.l[k].b.y)] = elXyz.l[k].b;
 +            }
@@ -609,7 +2324,7 @@ index 8a179a1..6dd51cd 100644
      SPolygon poly = {};
      if(el.AssemblePolygon(&poly, NULL, /*keepDir=*/true)) {
          SplitContoursAtRepeatedVertices(&poly);
-@@ -542,9 +565,9 @@ void SSurface::TriangulateInto(SShell *shell, SMesh *sm) {
+@@ -542,15 +680,27 @@ void SSurface::TriangulateInto(SShell *shell, SMesh *sm) {
              st->an = NormalAt(st->a.x, st->a.y);
              st->bn = NormalAt(st->b.x, st->b.y);
              st->cn = NormalAt(st->c.x, st->c.y);
@@ -622,8 +2337,437 @@ index 8a179a1..6dd51cd 100644
              // Works out that my chosen contour direction is inconsistent with
              // the triangle direction, sigh.
              st->FlipNormal();
+         }
+     } else {
+         dbp("failed to assemble polygon to trim nurbs surface in uv space");
++#if defined(__riscos__)
++        if(SS_ENV("SOLVESPACE_BOOLDEBUG")) {
++            fprintf(stderr, "TRI face %d: degree %dx%d, %d edges, %d trims; open ends:\n", h.v, degm, degn, el.l.n, trim.n);
++            for(const SEdge &e : el.l) for(int w = 0; w < 2; w++) {
++                Vector q = w ? e.b : e.a;
++                int same = 0;
++                for(const SEdge &f : el.l) { if(f.a.Equals(q)) same++; if(f.b.Equals(q)) same++; }
++                if(same % 2) { Vector x = PointAt(q.x, q.y);
++                    fprintf(stderr, "  uv (%.6f %.6f) xyz (%.4f %.4f %.4f)\n", q.x, q.y, x.x, x.y, x.z); }
++            }
++        }
++#endif
+     }
+ 
+     el.Clear();
+diff --git a/src/srf/surface.h b/src/srf/surface.h
+index f742e00..78d05d6 100644
+--- a/src/srf/surface.h
++++ b/src/srf/surface.h
+@@ -24,6 +24,13 @@ class SBezierList;
+ class SSurface;
+ class SCurvePt;
+ 
++#if defined(__riscos__)
++// RISC OS port: the switches for testing the Booleans are environment
++// variables, set before SolveSpace starts; each is looked up once, as some
++// are tested in the inner loops.
++#define SS_ENV(name) ([]() { static const char *v = getenv(name); return v; }())
++#endif
++
+ // Utility data structure, a two-dimensional BSP to accelerate polygon
+ // operations.
+ class SBspUv {
+@@ -375,6 +382,9 @@ public:
+     void GetAxisAlignedBounding(Vector *ptMax, Vector *ptMin) const;
+     bool CoincidentWithPlane(Vector n, double d) const;
+     bool CoincidentWith(SSurface *ss, bool sameNormal) const;
++#if defined(__riscos__)
++    bool LiesOnSurface(SSurface *other);
++#endif
+     bool ContainsPlaneCurve(SCurve *sc) const;
+     bool IsExtrusion(SBezier *of, Vector *along) const;
+     bool IsCylinder(Vector *axis, Vector *center, double *r,
+@@ -388,6 +398,9 @@ public:
+        XYZ = 0x00
+     };
+     void MakeTrimEdgesInto(SEdgeList *sel, MakeAs flags, SCurve *sc, STrimBy *stb);
++#if defined(__riscos__)
++    void FixDegenerateUv(SEdgeList *sel, int firstEdge);
++#endif
+     void MakeEdgesInto(SShell *shell, SEdgeList *sel, MakeAs flags,
+                        SShell *useCurvesFrom=NULL);
+ 
+@@ -426,6 +439,10 @@ public:
+     void MakeFromDifferenceOf(SShell *a, SShell *b);
+     void MakeFromIntersectionOf(SShell *a, SShell *b);
+     void MakeFromBoolean(SShell *a, SShell *b, SSurface::CombineAs type);
++#if defined(__riscos__)
++    void ShareSplitPoints(SShell *a, SShell *b);
++    void SnapSplitPoints(SShell *a, SShell *b);
++#endif
+     void CopyCurvesSplitAgainst(bool opA, SShell *agnst, SShell *into);
+     void CopySurfacesTrimAgainst(SShell *sha, SShell *shb, SShell *into, SSurface::CombineAs type);
+     void MakeIntersectionCurvesAgainst(SShell *against, SShell *into);
+diff --git a/src/srf/surfinter.cpp b/src/srf/surfinter.cpp
+index d990a23..64736cd 100644
+--- a/src/srf/surfinter.cpp
++++ b/src/srf/surfinter.cpp
+@@ -107,8 +107,23 @@ void SSurface::AddExactIntersectionCurve(SBezier *sb, SSurface *srfB,
+         }
+     }
+ #endif // 0
++#if defined(__riscos__)
++    // RISC OS port: a zero-length intersection edge used to stop SolveSpace
++    // with an assertion (it happens with revolved and cut solids from other
++    // programs). The edge adds nothing, so it's dropped and the Boolean is
++    // marked as failed, which lets the caller do it again with meshes.
++    if((sb->Start()).Equals(sb->Finish())) {
++        split.Clear();
++#pragma omp critical(into)
++        {
++            into->booleanFailed = true;
++        }
++        return;
++    }
++#else
+     ssassert(!(sb->Start()).Equals(sb->Finish()),
+              "Unexpected zero-length edge");
++#endif
+ 
+     split.source = SCurve::Source::INTERSECTION;
+ #pragma omp critical(into)
+@@ -399,6 +414,27 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+         return;
+     }
+ 
++#if defined(__riscos__)
++    // RISC OS port. Two curved surfaces that are the same surface where they
++    // overlap (a pad's cylinder inside a revolve's bore of the same radius,
++    // a shaft and the hole it sits in) don't cross along a curve: every
++    // point of the overlap is on both. The extrusion and marching cases
++    // below then find "intersections" all over the overlap, along every
++    // piecewise-linear segment, and the faces' outlines fill up with
++    // slivers. Planes are already handled (coincident planes give no
++    // curve); do the same for curved surfaces, and leave the overlap to
++    // the edge classification, which treats an edge lying on a face of
++    // the other shell as coincident with it.
++    if(!(degm == 1 && degn == 1) && !(b->degm == 1 && b->degn == 1) &&
++       !SS_ENV("SOLVESPACE_NOCOINCCURVED") &&
++       (LiesOnSurface(b) || b->LiesOnSurface(this))) {
++        if(SS_ENV("SOLVESPACE_STEPDEBUG")) {
++            fprintf(stderr, "Boolean: surfaces %d and %d are the same surface, no curve between them\n",
++                    h.v, b->h.v);
++        }
++        return;
++    }
++#endif
+     Vector alongt, alongb;
+     SBezier oft, ofb;
+     bool isExtdt = this->IsExtrusion(&oft, &alongt),
+@@ -668,10 +704,79 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+                 return;
+         }
+ 
++#if defined(__riscos__)
++        // RISC OS port. An edge of one surface that lies on the other one
++        // is (part of) their intersection, already exact. That happens where
++        // the other surface is the same surface as this one's neighbour
++        // along the edge (a cylinder of one shell fitted in a bore of the
++        // other, and a chamfer or end face of the first meeting the bore
++        // there). Marching would give a second, differently split copy of
++        // the edge, and the mesh would crack between the two. So use the
++        // edge, and don't march.
++        if(!SS_ENV("SOLVESPACE_NOFOLLOWEDGE")) {
++            bool foundEdge = false;
++            for(int which = 0; which < 2; which++) {
++                SSurface *own = which ? b : this, *other = which ? this : b;
++                SShell *sh = which ? agnstB : agnstA;
++                for(SCurve &sc : sh->curve) {
++                    if(sc.source == SCurve::Source::INTERSECTION || !sc.isExact) continue;
++                    if(sc.surfA != own->h && sc.surfB != own->h) continue;
++                    // Only where the edge's other face is the same surface
++                    // as the other shell's.
++                    SSurface *nb = sh->surface.FindByIdNoOops(sc.surfA == own->h ? sc.surfB : sc.surfA);
++                    if(nb == NULL || (nb->degm == 1 && nb->degn == 1)) continue;
++                    if(!nb->LiesOnSurface(other) && !other->LiesOnSurface(nb)) continue;
++                    // (Where the other patch covers only part of the edge, the
++                    // points past its sides project onto those sides; only
++                    // the others are tested.)
++                    bool on = true;
++                    int inside = 0;
++                    for(int k = 0; k <= 16 && on; k++) {
++                        Vector q = sc.exact.PointAt(k / 16.0);
++                        double u, v;
++                        other->ClosestPointTo(q, &u, &v, /*mustConverge=*/true);
++                        bool clamped = (u <= 1e-9 || u >= 1 - 1e-9 || v <= 1e-9 || v >= 1 - 1e-9);
++                        double d = other->PointAt(u, v).Minus(q).Magnitude();
++                        if(clamped && d > LENGTH_EPS) continue;
++                        if(d > LENGTH_EPS) on = false;
++                        else inside++;
++                    }
++                    if(!on || inside < 3) continue;
++                    SBezier bezier = sc.exact;
++                    AddExactIntersectionCurve(&bezier, b, agnstA, agnstB, into);
++                    foundEdge = true;
++                    if(SS_ENV("SOLVESPACE_STEPDEBUG"))
++                        fprintf(stderr, "Boolean: edge %d (%.3f %.3f %.3f)-(%.3f %.3f %.3f) of %d (%dx%d) lies on %d (%dx%d); neighbour %d (%dx%d)\n",
++                                sc.h.v, sc.exact.Start().x, sc.exact.Start().y, sc.exact.Start().z,
++                                sc.exact.Finish().x, sc.exact.Finish().y, sc.exact.Finish().z,
++                                own->h.v, own->degm, own->degn, other->h.v, other->degm, other->degn,
++                                nb->h.v, nb->degm, nb->degn);
++                }
++            }
++            if(foundEdge) {
++                if(SS_ENV("SOLVESPACE_STEPDEBUG")) {
++                    fprintf(stderr, "Boolean: surfaces %d and %d meet along an edge already there\n", h.v, b->h.v);
++                }
++                return;
++            }
++        }
++#endif
+         // Try intersecting the surfaces numerically, by a marching algorithm.
+         // First, we find all the intersections between a surface and the
+         // boundary of the other surface.
+         SPointList spl = {};
++#if defined(__riscos__)
++        // SOLVESPACE_BOOLTRACE (see boolean.cpp): what the march starts from.
++        bool trace = false;
++        if(const char *spec = SS_ENV("SOLVESPACE_BOOLTRACE")) {
++            double x, y, z, r;
++            if(sscanf(spec, "%lf %lf %lf %lf", &x, &y, &z, &r) == 4) {
++                Vector at = Vector::From(x, y, z), rr = Vector::From(r, r, r);
++                trace = !at.OutsideAndNotOn(amax.Plus(rr), amin.Minus(rr)) &&
++                        !at.OutsideAndNotOn(bmax.Plus(rr), bmin.Minus(rr));
++            }
++        }
++#endif
+         int a;
+         for(a = 0; a < 2; a++) {
+             SShell   *shA  = (a == 0) ? agnstA : agnstB;
+@@ -693,6 +798,43 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+                 // one for cylinders drops them unless asked.
+                 srfB->AllPointsIntersecting(se->a, se->b, &lsi,
+                     /*asSegment=*/true, /*trimmed=*/true, /*inclTangent=*/true);
++#if defined(__riscos__)
++                // RISC OS port. Where three surfaces meet at a point on the
++                // edge of srfB's face (a thread's crest edge reaching the top
++                // circle of a chamfer cone, where the tool's cylinder meets
++                // it too), the crossing lies on that face's boundary, and is
++                // as likely to be taken as just outside it as just inside.
++                // Then the curve along srfB has a start at one end and none
++                // at the other, and isn't made at all. So a crossing of the
++                // untrimmed surface within the chord tolerance of the face's
++                // edges counts too. (A start that leads nowhere is dropped as
++                // a lost march.)
++                if(!SS_ENV("SOLVESPACE_NOEDGESTARTS")) {
++                    List<SInter> ul = {};
++                    srfB->AllPointsIntersecting(se->a, se->b, &ul,
++                        /*asSegment=*/true, /*trimmed=*/false, /*inclTangent=*/true);
++                    for(SInter &u : ul) {
++                        bool have = false;
++                        for(SInter &t : lsi) if(t.p.Equals(u.p)) have = true;
++                        if(have) continue;
++                        double best = VERY_POSITIVE;
++                        for(const SEdge &be : srfB->edges.l) {
++                            Vector d = be.b.Minus(be.a);
++                            double t = u.p.Minus(be.a).Dot(d) / max(d.MagSquared(), 1e-30);
++                            t = max(0.0, min(1.0, t));
++                            best = min(best, u.p.Minus(be.a.Plus(d.ScaledBy(t))).Magnitude());
++                        }
++                        if(best < SS.ChordTolMm()) {
++                            if(SS_ENV("SOLVESPACE_STEPDEBUG")) {
++                                fprintf(stderr, "Boolean: start on the edge of a face, %.3g mm off it, kept (%.4f %.4f %.4f)\n",
++                                        best, u.p.x, u.p.y, u.p.z);
++                            }
++                            lsi.Add(&u);
++                        }
++                    }
++                    ul.Clear();
++                }
++#endif
+                 // Find the other surface that this curve trims.
+                 hSCurve hsc = { (uint32_t)se->auxA };
+                 SCurve *sc = shA->curve.FindById(hsc);
+@@ -711,6 +853,18 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+                     si.p = se->b;
+                     lsi.Add(&si);
+                 }
++#if defined(__riscos__)
++                if(trace) {
++                    fprintf(stderr, "  edge of %d (%.4f %.4f %.4f)-(%.4f %.4f %.4f) against %d: %d hits\n",
++                            srfA->h.v, se->a.x, se->a.y, se->a.z, se->b.x, se->b.y, se->b.z, srfB->h.v, lsi.n);
++                    if(lsi.n == 0) {
++                        List<SInter> ul = {};
++                        srfB->AllPointsIntersecting(se->a, se->b, &ul, true, false, true);
++                        for(SInter &u : ul) fprintf(stderr, "    untrimmed hit (%.4f %.4f %.4f)\n", u.p.x, u.p.y, u.p.z);
++                        ul.Clear();
++                    }
++                }
++#endif
+                 if(lsi.IsEmpty())
+                     continue;
+ 
+@@ -722,6 +876,20 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+                 for(si = lsi.First(); si; si = lsi.NextAfter(si)) {
+                     Vector p = si->p;
+                     double u, v;
++#if defined(__riscos__)
++                    // RISC OS port. Where the line-surface intersection
++                    // doesn't converge it can report a point on the surface
++                    // well away from the edge; a march from there follows
++                    // nothing. Keep only hits on the edge.
++                    if(!SS_ENV("SOLVESPACE_KEEPFARSPLITS") &&
++                       p.DistanceToLine(se->a, (se->b).Minus(se->a)) > 2*SS.ChordTolMm()) {
++                        if(SS_ENV("SOLVESPACE_STEPDEBUG")) {
++                            fprintf(stderr, "Boolean: edge hit %.3g mm off the edge, left out\n",
++                                    p.DistanceToLine(se->a, (se->b).Minus(se->a)));
++                        }
++                        continue;
++                    }
++#endif
+                     srfB->ClosestPointTo(p, &u, &v);
+                     if(sc->isExact) {
+                         srfB->PointOnCurve(&(sc->exact), &u, &v);
+@@ -729,6 +897,31 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+                         srfB->PointOnSurfaces(srfA, other, &u, &v);
+                     }
+                     p = srfB->PointAt(u, v);
++#if defined(__riscos__)
++                    if(trace) fprintf(stderr, "    hit (%.4f %.4f %.4f) refined to (%.4f %.4f %.4f)\n",
++                                      si->p.x, si->p.y, si->p.z, p.x, p.y, p.z);
++                    // RISC OS port. The refinement is clamped to the
++                    // surface's patch, so where it heads the wrong way it
++                    // stops on the patch's edge, somewhere else along the
++                    // curve: a march from there follows nothing. Then try
++                    // the three surfaces instead, and failing that leave
++                    // the point out (the true one is usually found from the
++                    // other surface's edges too).
++                    if(!SS_ENV("SOLVESPACE_KEEPFARSPLITS") &&
++                       p.Minus(si->p).Magnitude() > 2*SS.ChordTolMm()) {
++                        srfB->ClosestPointTo(si->p, &u, &v);
++                        srfB->PointOnSurfaces(srfA, other, &u, &v);
++                        Vector q = srfB->PointAt(u, v);
++                        if(q.Minus(si->p).Magnitude() > 2*SS.ChordTolMm()) {
++                            if(SS_ENV("SOLVESPACE_STEPDEBUG")) {
++                                fprintf(stderr, "Boolean: start point refined %.3g mm away, left out\n",
++                                        p.Minus(si->p).Magnitude());
++                            }
++                            continue;
++                        }
++                        p = q;
++                    }
++#endif
+                     if(!spl.ContainsPoint(p)) {
+                         SPoint sp;
+                         sp.p = p;
+@@ -748,6 +941,13 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+             el.Clear();
+         }
+ 
++#if defined(__riscos__)
++        if(trace) {
++            fprintf(stderr, "MARCH %d (%dx%d) against %d (%dx%d): %d points where one crosses the other's edges\n",
++                    h.v, degm, degn, b->h.v, b->degm, b->degn, spl.l.n);
++            for(SPoint &sp : spl.l) fprintf(stderr, "  at (%.4f %.4f %.4f)\n", sp.p.x, sp.p.y, sp.p.z);
++        }
++#endif
+         // Where the surfaces are tangent, a point turns into one place to
+         // start for each direction in which a curve leaves it; or into none,
+         // if the surfaces only touch there.
+@@ -779,11 +979,44 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+             mpl[0].tag = 1;
+             mpl.RemoveTagged();
+ 
+-            MarchIntersection(b, start, startv, fromTangent, &mpl, &sc.pts);
++            bool reachedEnd = MarchIntersection(b, start, startv, fromTangent, &mpl, &sc.pts);
++#if defined(__riscos__)
++            if(trace) {
++                Vector e = sc.pts[sc.pts.n-1].p;
++                fprintf(stderr, "  march from (%.4f %.4f %.4f): %s after %d points, at (%.4f %.4f %.4f)\n",
++                        start.x, start.y, start.z, reachedEnd ? "reached an end" : "NO END", sc.pts.n,
++                        e.x, e.y, e.z);
++                for(SCurvePt &cp : sc.pts) fprintf(stderr, "    (%.4f %.4f %.4f)\n", cp.p.x, cp.p.y, cp.p.z);
++            }
++#else
++            (void)reachedEnd;
++#endif
+             mpl.RemoveTagged();
++#if defined(__riscos__)
++            // RISC OS port. A march that never reached another end has
++            // wandered off: usually it left one of the surfaces (whose
++            // points are then clamped to the surface's edge) and followed
++            // nothing real. Its points aren't on both surfaces, and the
++            // pieces that classify as kept leave open or crossing trim
++            // outlines. Better no curve than that one.
++            if(!reachedEnd && !SS_ENV("SOLVESPACE_KEEPLOSTMARCH")) {
++                if(SS_ENV("SOLVESPACE_STEPDEBUG")) {
++                    fprintf(stderr, "Boolean: dropped a lost march from (%.4f %.4f %.4f)\n",
++                            start.x, start.y, start.z);
++                }
++                sc.Clear();
++                continue;
++            }
++#endif
+ 
+             // And now we split and insert the curve
+             SCurve split = sc.MakeCopySplitAgainst(agnstA, agnstB, this, b);
++#if defined(__riscos__)
++            if(trace) {
++                fprintf(stderr, "  split into %d points:\n", split.pts.n);
++                for(SCurvePt &cp : split.pts) fprintf(stderr, "    (%.4f %.4f %.4f)%s\n", cp.p.x, cp.p.y, cp.p.z, cp.vertex ? " v" : "");
++            }
++#endif
+             sc.Clear();
+ #pragma omp critical(into)
+             {
+@@ -795,6 +1028,29 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+     }
+ }
+ 
++#if defined(__riscos__)
++//-----------------------------------------------------------------------------
++// RISC OS port: does all of this surface's patch lie on the other surface's
++// patch? Sampled on a grid, with the normals parallel too (either way round).
++//-----------------------------------------------------------------------------
++bool SSurface::LiesOnSurface(SSurface *other) {
++    const int n = 5;
++    for(int i = 0; i <= n; i++) {
++        for(int j = 0; j <= n; j++) {
++            double u = (double)i / n, v = (double)j / n;
++            Vector p = PointAt(u, v);
++            double ou, ov;
++            other->ClosestPointTo(p, &ou, &ov, /*mustConverge=*/true);
++            if(other->PointAt(ou, ov).Minus(p).Magnitude() > LENGTH_EPS*10) return false;
++            Vector na = NormalAt(u, v), nb = other->NormalAt(ou, ov);
++            if(na.Magnitude() < LENGTH_EPS || nb.Magnitude() < LENGTH_EPS) continue;
++            if(fabs(na.WithMagnitude(1).Dot(nb.WithMagnitude(1))) < 1 - 1e-6) return false;
++        }
++    }
++    return true;
++}
++#endif
++
+ //-----------------------------------------------------------------------------
+ // Are two surfaces coincident, with the same (or with opposite) normals?
+ // Currently handles planes only.
+diff --git a/src/srf/triangulate.cpp b/src/srf/triangulate.cpp
+index ae233f8..3a72738 100644
+--- a/src/srf/triangulate.cpp
++++ b/src/srf/triangulate.cpp
+@@ -492,6 +492,15 @@ void SContour::UvTriangulateInto(SMesh *m, SSurface *srf) {
+         }
+         if(bestEar < 0) {
+             dbp("couldn't find an ear! fail");
++#if defined(__riscos__)
++            if(SS_ENV("SOLVESPACE_BOOLDEBUG")) {
++                fprintf(stderr, "EAR fail on %dx%d surface, %d points left:\n", srf->degm, srf->degn, l.n);
++                for(int k = 0; k < l.n && k < 40; k++) {
++                    Vector q = srf->PointAt(l[k].p.x, l[k].p.y);
++                    fprintf(stderr, "  uv (%.6f %.6f) xyz (%.4f %.4f %.4f)\n", l[k].p.x, l[k].p.y, q.x, q.y, q.z);
++                }
++            }
++#endif
+             return;
+         }
+         ClipEarInto(m, bestEar, scaledEps);
 diff --git a/src/textscreens.cpp b/src/textscreens.cpp
-index b242095..44e020a 100644
+index b242095..5f1dea3 100644
 --- a/src/textscreens.cpp
 +++ b/src/textscreens.cpp
 @@ -299,7 +299,13 @@ void TextWindow::ScreenChangeGroupOption(int link, uint32_t v) {
@@ -641,7 +2785,21 @@ index b242095..44e020a 100644
      }
  
      SS.MarkGroupDirty(g->h);
-@@ -790,6 +796,15 @@ void TextWindow::ShowGroupInfo() {
+@@ -738,6 +744,13 @@ void TextWindow::ShowGroupInfo() {
+             &TextWindow::ScreenChangeGroupOption,
+             Group::CombineAs::INTERSECTION,
+             intr ? RADIO_TRUE : RADIO_FALSE);
++        if(g->type == Group::Type::LINKED) {
++            // RISC OS port: see Group::CombineAs::REPLACE.
++            Printf(false, "%Ba   %f%D%Lc%Fd%s replace what's before%E",
++                &TextWindow::ScreenChangeGroupOption,
++                Group::CombineAs::REPLACE,
++                g->meshCombine == Group::CombineAs::REPLACE ? RADIO_TRUE : RADIO_FALSE);
++        }
+ 
+         if(g->type == Group::Type::EXTRUDE || g->type == Group::Type::LATHE ||
+            g->type == Group::Type::REVOLVE || g->type == Group::Type::HELIX) {
+@@ -790,6 +803,15 @@ void TextWindow::ShowGroupInfo() {
          &TextWindow::ScreenChangeGroupOption,
          g->allDimsReference ? CHECK_TRUE : CHECK_FALSE);
  
@@ -657,8 +2815,48 @@ index b242095..44e020a 100644
      if(g->booleanFailed) {
          Printf(false, "");
          Printf(false, "The Boolean operation failed. It may be ");
+@@ -1104,6 +1126,27 @@ void TextWindow::ShowTangentArc() {
+     Printf(true, "(or %Fl%Ll%fback to home screen%E)", &ScreenHome);
+ }
+ 
++//-----------------------------------------------------------------------------
++// The sketches in a FreeCAD document (File > Import of an .FCStd file).
++//-----------------------------------------------------------------------------
++void TextWindow::ScreenImportFcstdSketch(int link, uint32_t v) {
++    ImportFcstdSketch((size_t)v);
++}
++void TextWindow::ShowFcstdSketches() {
++    Printf(true, "%FtSKETCHES IN %s%E", FcstdFileName().c_str());
++    Printf(false, "");
++    for(size_t i = 0; i < FcstdSketchCount(); i++) {
++        Printf(false, "%Bp  %Fl%Ll%D%f[import]%E %s",
++               (i & 1) ? 'd' : 'a', (uint32_t)i, &TextWindow::ScreenImportFcstdSketch,
++               FcstdSketchName(i).c_str());
++        Printf(false, "%Bp       %Fd%s%E", (i & 1) ? 'd' : 'a', FcstdSketchSummary(i).c_str());
++    }
++    Printf(false, "");
++    Printf(false, "A sketch comes into the active workplane,");
++    Printf(false, "at its own coordinates, with its constraints.");
++    Printf(true, "(or %Fl%Ll%fback to home screen%E)", &ScreenHome);
++}
++
+ //-----------------------------------------------------------------------------
+ // The edit control is visible, and the user just pressed enter.
+ //-----------------------------------------------------------------------------
+diff --git a/src/textwin.cpp b/src/textwin.cpp
+index f394e2e..f7db1cf 100644
+--- a/src/textwin.cpp
++++ b/src/textwin.cpp
+@@ -605,6 +605,7 @@ void TextWindow::Show() {
+             case Screen::PASTE_TRANSFORMED:  ShowPasteTransformed(); break;
+             case Screen::EDIT_VIEW:          ShowEditView();         break;
+             case Screen::TANGENT_ARC:        ShowTangentArc();       break;
++            case Screen::FCSTD_SKETCHES:     ShowFcstdSketches();    break;
+         }
+     }
+     Printf(false, "");
 diff --git a/src/ui.h b/src/ui.h
-index fc7985e..68349d4 100644
+index fc7985e..d6c97f3 100644
 --- a/src/ui.h
 +++ b/src/ui.h
 @@ -89,6 +89,7 @@ enum class Command : uint32_t {
@@ -669,3 +2867,22 @@ index fc7985e..68349d4 100644
      EXPORT_SURFACES,
      EXPORT_VIEW,
      EXPORT_SECTION,
+@@ -306,7 +307,8 @@ public:
+         STYLE_INFO          = 6,
+         PASTE_TRANSFORMED   = 7,
+         EDIT_VIEW           = 8,
+-        TANGENT_ARC         = 9
++        TANGENT_ARC         = 9,
++        FCSTD_SKETCHES      = 10
+     };
+     typedef struct {
+         Screen  screen;
+@@ -429,6 +431,8 @@ public:
+     void ShowListOfStyles();
+     void ShowStyleInfo();
+     void ShowStepDimension();
++    void ShowFcstdSketches();
++    static void ScreenImportFcstdSketch(int link, uint32_t v);
+     void ShowPasteTransformed();
+     void ShowEditView();
+     void ShowTangentArc();

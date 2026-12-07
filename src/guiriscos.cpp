@@ -2343,7 +2343,8 @@ static void LoadDroppedFile(int *message) {
     // A sketch is opened. A STEP file or an STL mesh is linked into the
     // sketch that is open, as New Group > Link / Assemble would.
     bool link = IsStepFile(path) || path.HasExtension("stl");
-    if(!link && !path.HasExtension("slvs")) return;
+    bool fcstd = path.HasExtension("fcstd");     // a FreeCAD sketch, imported
+    if(!link && !fcstd && !path.HasExtension("slvs")) return;
 
     message[3] = message[2];
     message[4] = MSG_DATALOADACK;
@@ -2356,6 +2357,10 @@ static void LoadDroppedFile(int *message) {
     RaiseMainWindow();
     if(link) {
         Group::MenuGroup(Command::GROUP_LINK, path);
+    } else if(fcstd) {
+        ImportFcstd(path);
+        SS.GenerateAll(SolveSpaceUI::Generate::UNTIL_ACTIVE);
+        SS.ScheduleShowTW();
     } else if(SS.OkayToStartNewFile()) {
         SS.Load(path);
     }
@@ -2713,16 +2718,18 @@ std::string StepCacheDirectory() {
 // it OpenCASCADE), started as a task: until it finishes the desktop waits,
 // with the hourglass on. It leaves "100 done" or "-1 <what went wrong>" in
 // a status file.
-bool RunStepConverter(const std::string &in, const std::string &out, std::string *error) {
+// Runs StepConv with these arguments (file names as Unix paths) and the
+// status file; returns its last status line ("100 done ...") in *status.
+bool RunStepConverterWith(const std::vector<std::string> &args, std::string *status,
+                          std::string *error) {
     std::string statusPath = StepCacheDirectory() + "/Status";
     remove(statusPath.c_str());
-    remove(out.c_str());
 
 #if defined(RISCOS_HOST_TEST)
     const char *program = getenv("SOLVESPACE_STEPCONV");
     if(program == NULL) { *error = "SOLVESPACE_STEPCONV isn't set"; return false; }
-    std::string command = std::string(program) + " -p '" + statusPath + "' '" + in +
-                          "' '" + out + "'";
+    std::string command = std::string(program) + " -p '" + statusPath + "'";
+    for(const std::string &a : args) command += " '" + a + "'";
     if(system(command.c_str()) == -1) { *error = "the converter couldn't be run"; return false; }
 #else
     {
@@ -2734,8 +2741,10 @@ bool RunStepConverter(const std::string &in, const std::string &out, std::string
             return false;
         }
     }
-    std::string command = "Run <SolveSpace$Dir>.StepRun -p " + RiscosPathFromUnix(statusPath) +
-                          " " + RiscosPathFromUnix(in) + " " + RiscosPathFromUnix(out);
+    std::string command = "Run <SolveSpace$Dir>.StepRun -p " + RiscosPathFromUnix(statusPath);
+    for(const std::string &a : args) {
+        command += " " + (a.size() > 0 && a[0] == '-' ? a : RiscosPathFromUnix(a));
+    }
     if(command.size() > 1000) { *error = "its file name is too long"; return false; }
     _kernel_swi_regs r = {};
     Swi(Hourglass_On, &r);
@@ -2746,18 +2755,25 @@ bool RunStepConverter(const std::string &in, const std::string &out, std::string
     if(failed != NULL) { *error = failed->errmess; return false; }
 #endif
 
-    std::string status;
-    if(!ReadFile(Platform::Path::From(statusPath), &status) || status.empty()) {
+    if(!ReadFile(Platform::Path::From(statusPath), status) || status->empty()) {
         *error = "the converter stopped without saying why (it may have run out of memory)";
         return false;
     }
-    int percent = atoi(status.c_str());
+    while(!status->empty() && (status->back() == '\n' || status->back() == '\r')) {
+        status->pop_back();
+    }
+    int percent = atoi(status->c_str());
     if(percent == 100) return true;
-    size_t space = status.find(' ');
-    *error = percent < 0 && space != std::string::npos ? status.substr(space + 1)
+    size_t space = status->find(' ');
+    *error = percent < 0 && space != std::string::npos ? status->substr(space + 1)
                                                         : "the converter didn't finish";
-    while(!error->empty() && (error->back() == '\n' || error->back() == '\r')) error->pop_back();
     return false;
+}
+
+bool RunStepConverter(const std::string &in, const std::string &out, std::string *error) {
+    remove(out.c_str());
+    std::string status;
+    return RunStepConverterWith({ in, out }, &status, error);
 }
 
 void OpenInBrowser(const std::string &url) {
@@ -2836,6 +2852,32 @@ void RunGui() {
     // A check of the STEP linker, without the desktop (importstep.cpp).
     if(const char *converted = getenv("SOLVESPACE_STEPCHECK")) {
         if(*converted != 0) exit(StepSelfCheck(converted));
+    }
+    // A check of the FreeCAD importer, without the desktop: "file|what".
+    // The file is named as on RISC OS, and passed on as a dragged file
+    // would be, as a Unix name.
+    if(const char *fcstd = getenv("SOLVESPACE_FCSTDCHECK")) {
+        if(*fcstd != 0) {
+            // Names given as on RISC OS are passed on as Unix ones, as the
+            // desktop would. The report can go to a file of its own
+            // (SOLVESPACE_FCSTDOUT): output redirected by the command line
+            // ends when StepConv, a task of its own, has run.
+            for(const char *var : { "SOLVESPACE_FCSTDSAVE", "SOLVESPACE_FCSTDSTL", "SOLVESPACE_FCSTDSTEP" }) {
+                const char *v = getenv(var);
+                if(v && *v) setenv(var, UnixPathFromRiscos(v).c_str(), 1);
+            }
+            if(const char *out = getenv("SOLVESPACE_FCSTDOUT")) {
+                if(*out) freopen(UnixPathFromRiscos(out).c_str(), "w", stdout);
+            }
+            std::string spec = fcstd;
+            size_t bar = spec.find('|');
+            std::string file = spec.substr(0, bar);
+            spec = UnixPathFromRiscos(file) + (bar == std::string::npos ? "" : spec.substr(bar));
+            int fcResult = FcstdSelfCheck(spec.c_str());
+            fflush(stdout);
+            fflush(stderr);
+            _exit(fcResult);
+        }
     }
 #if defined(RISCOS_HOST_TEST)
     // The Linux test can't drag a file in: this links one as a drop would.

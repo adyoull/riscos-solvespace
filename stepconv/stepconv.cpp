@@ -9,6 +9,8 @@
 //   - a triangle mesh, for when the exact shape can't be used.
 //
 // Usage: stepconv [-t TOL] [-a ANGLE] [-s] IN.step OUT
+// IN can also be a .brp file: an OpenCASCADE shape, as FreeCAD keeps each
+// feature's result in its documents (see SolveSpace's importfcstd.cpp).
 //   -t  mesh chord tolerance in mm (default: 1/2000 of the size)
 //   -a  mesh angle tolerance in degrees (default 12)
 //   -s  write a binary STL file instead (for a slicer)
@@ -19,6 +21,8 @@
 // SPDX-License-Identifier: MIT
 // (OpenCASCADE itself is LGPL 2.1 with its exception.)
 //-----------------------------------------------------------------------------
+#include <cstdarg>
+#include <string>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -29,6 +33,7 @@
 #include <vector>
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRep_Builder.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepGProp.hxx>
@@ -75,6 +80,7 @@
 #include <ShapeCustom_RestrictionParameters.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <ShapeUpgrade_ShapeConvertToBezier.hxx>
+#include <ShapeUpgrade_ShapeDivideClosed.hxx>
 #include <Standard_Failure.hxx>
 #include <Standard_Version.hxx>
 #include <TopExp.hxx>
@@ -100,7 +106,10 @@ static void CountStacked(const TopoDS_Shape &shape, int *solids, int *stackedCou
         BRepBndLib::Add(ex.Current(), b);
         if(b.IsVoid()) continue;
         GProp_GProps props;
-        BRepGProp::VolumeProperties(ex.Current(), props);
+        // From the triangles already made (the shape is meshed first): the
+        // comparison needs only rough amounts, and the exact volumes took
+        // 5.8 s for Griff6's 21 solids on a Pi 4.
+        BRepGProp::VolumeProperties(ex.Current(), props, Standard_False, Standard_False, Standard_True);
         boxes.push_back(b);
         amounts.push_back(fabs(props.Mass()));
     }
@@ -125,6 +134,47 @@ static void CountStacked(const TopoDS_Shape &shape, int *solids, int *stackedCou
     for(bool st : stacked) if(st) count++;
     *solids = (int)boxes.size();
     *stackedCount = count;
+}
+
+// UnixLib's fwrite flushes a file's buffer at every newline (one file SWI
+// per line, whatever the buffer size): written a line at a time, Griff6's
+// 9 MB of triangles took 18-20 s on a Pi 4. So output is formatted into
+// memory (Put) and written in large blocks (Flush): about 1 s.
+static struct { FILE *file; std::string text; } outs[2];
+static std::string &TextOf(FILE *f) {
+    for(auto &o : outs) if(o.file == f) return o.text;
+    for(auto &o : outs) if(o.file == NULL) { o.file = f; return o.text; }
+    abort();
+}
+static void Flush(FILE *f) {
+    for(auto &o : outs) if(o.file == f) {
+        if(!o.text.empty()) fwrite(o.text.data(), 1, o.text.size(), f);
+        o.text.clear();
+        o.text.shrink_to_fit();
+        o.file = NULL;
+    }
+}
+static void Put(FILE *f, const char *format, ...) {
+    std::string &text = TextOf(f);
+    char small[256];
+    va_list args;
+    va_start(args, format);
+    int n = vsnprintf(small, sizeof small, format, args);
+    va_end(args);
+    if(n < 0) return;
+    if((size_t)n < sizeof small) {
+        text.append(small, n);
+    } else {
+        std::string big(n + 1, 0);
+        va_start(args, format);
+        vsnprintf(&big[0], n + 1, format, args);
+        va_end(args);
+        text.append(big.data(), n);
+    }
+    if(text.size() >= (1u << 20)) {
+        fwrite(text.data(), 1, text.size(), f);
+        text.clear();
+    }
 }
 
 static const char *progressFile = NULL;
@@ -246,8 +296,8 @@ static void WriteStl(const char *path, const std::vector<Triangle> &tris) {
     if(fclose(f) != 0) Fail("can't write the output file");
 }
 
-static void P(FILE *f, const gp_Pnt &p) { fprintf(f, " %.17g %.17g %.17g", p.X(), p.Y(), p.Z()); }
-static void D(FILE *f, const gp_Dir &d) { fprintf(f, " %.17g %.17g %.17g", d.X(), d.Y(), d.Z()); }
+static void P(FILE *f, const gp_Pnt &p) { Put(f, " %.17g %.17g %.17g", p.X(), p.Y(), p.Z()); }
+static void D(FILE *f, const gp_Dir &d) { Put(f, " %.17g %.17g %.17g", d.X(), d.Y(), d.Z()); }
 
 // What there is to dimension against, from the shape as the file has it.
 static void WriteReferences(FILE *f, const TopoDS_Shape &shape) {
@@ -257,9 +307,9 @@ static void WriteReferences(FILE *f, const TopoDS_Shape &shape) {
     TopExp::MapShapes(shape, TopAbs_FACE, faces);
 
     for(int i = 1; i <= vertices.Extent(); i++) {
-        fprintf(f, "P");
+        Put(f, "P");
         P(f, BRep_Tool::Pnt(TopoDS::Vertex(vertices(i))));
-        fprintf(f, "\n");
+        Put(f, "\n");
     }
     for(int i = 1; i <= edges.Extent(); i++) {
         TopoDS_Edge edge = TopoDS::Edge(edges(i));
@@ -269,15 +319,15 @@ static void WriteReferences(FILE *f, const TopoDS_Shape &shape) {
         gp_Pnt a = curve.Value(curve.FirstParameter()), b = curve.Value(curve.LastParameter());
         if(curve.GetType() == GeomAbs_Line) {
             if(a.Distance(b) < 1e-7) continue;
-            fprintf(f, "L"); P(f, a); P(f, b); fprintf(f, "\n");
+            Put(f, "L"); P(f, a); P(f, b); Put(f, "\n");
         } else if(curve.GetType() == GeomAbs_Circle) {
             gp_Circ circle = curve.Circle();
             double sweep = curve.LastParameter() - curve.FirstParameter();
             bool whole = fabs(sweep - 2*M_PI) < 1e-9;
             // An arc runs anticlockwise about the normal from the first point.
-            fprintf(f, "C"); P(f, circle.Location()); D(f, circle.Axis().Direction());
-            fprintf(f, " %.17g %d", circle.Radius(), whole ? 1 : 0);
-            P(f, a); P(f, b); fprintf(f, "\n");
+            Put(f, "C"); P(f, circle.Location()); D(f, circle.Axis().Direction());
+            Put(f, " %.17g %d", circle.Radius(), whole ? 1 : 0);
+            P(f, a); P(f, b); Put(f, "\n");
         }
     }
     for(int i = 1; i <= faces.Extent(); i++) {
@@ -289,7 +339,7 @@ static void WriteReferences(FILE *f, const TopoDS_Shape &shape) {
         if(face.Orientation() == TopAbs_REVERSED) normal.Reverse();
         gp_Pnt at = surface.Value((surface.FirstUParameter() + surface.LastUParameter())/2,
                                   (surface.FirstVParameter() + surface.LastVParameter())/2);
-        fprintf(f, "F"); P(f, at); D(f, normal); fprintf(f, "\n");
+        Put(f, "F"); P(f, at); D(f, normal); Put(f, "\n");
     }
 }
 
@@ -478,6 +528,35 @@ static bool WriteExact(FILE *f, const TopoDS_Shape &original, double size,
     if(getenv("STEPCONV_RTOL")) tol = atof(getenv("STEPCONV_RTOL"));
 
     Progress(30, "surfaces");
+    // A closed face (a whole turn of a cylinder, the inside of a groove) in
+    // two halves: SolveSpace couldn't always cut such a face's outline into
+    // triangles ("couldn't find an ear"), so the part came in as triangles
+    // only. In two, it's exact (FreeCAD's PartDesignExample). STEPCONV_
+    // SPLITCLOSED=0 leaves them whole.
+    {
+        int split = getenv("STEPCONV_SPLITCLOSED") ? atoi(getenv("STEPCONV_SPLITCLOSED")) : 1;
+        if(split > 0) {
+            ShapeUpgrade_ShapeDivideClosed divide(shape);
+            divide.SetNbSplitPoints(split);
+            if(divide.Perform()) {
+                if(coloured) {
+                    // A face that was split keeps its colour in both halves.
+                    ColourMap next;
+                    Handle(ShapeBuild_ReShape) context = divide.GetContext();
+                    for(TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+                        TopoDS_Shape now = context->Apply(ex.Current());
+                        int colour = ColourOf(colours, ex.Current());
+                        for(TopExp_Explorer f(now, TopAbs_FACE); f.More(); f.Next()) {
+                            next[f.Current().TShape().get()] = colour;
+                        }
+                    }
+                    colours = next;
+                }
+                shape = divide.Result();
+            }
+            Census("closed faces split", shape);
+        }
+    }
     // Everything as NURBS, then nothing above degree 3 (rational ones of
     // degree 2, from circles, are left exact). A whole turn comes out as
     // three patches of a third of a turn each, with exact edges between
@@ -769,10 +848,10 @@ static bool WriteExact(FILE *f, const TopoDS_Shape &original, double size,
             if(span < tooShort && !vf.IsNull() && !vl.IsNull() &&
                root(corners.FindIndex(vf)) == root(corners.FindIndex(vl))) continue;
         }
-        fprintf(f, "K %d %d\n", i, bezier->Degree());
+        Put(f, "K %d %d\n", i, bezier->Degree());
         for(int k = 1; k <= bezier->NbPoles(); k++) {
             P(f, bezier->Pole(k));
-            fprintf(f, " %.17g\n", bezier->Weight(k));
+            Put(f, " %.17g\n", bezier->Weight(k));
         }
         usable[i] = true;
     }
@@ -823,13 +902,13 @@ static bool WriteExact(FILE *f, const TopoDS_Shape &original, double size,
         if(!loc.IsIdentity()) bezier->Transform(loc.Transformation());
         bool reversed = face.Orientation() == TopAbs_REVERSED;
         int nu = bezier->NbUPoles(), nv = bezier->NbVPoles();
-        fprintf(f, "S %d %d %d %d\n", i, nu - 1, nv - 1, coloured ? ColourOf(colours, face) : -1);
+        Put(f, "S %d %d %d %d\n", i, nu - 1, nv - 1, coloured ? ColourOf(colours, face) : -1);
         for(int a = 1; a <= nu; a++) {
             for(int b = 1; b <= nv; b++) {
                 // A reversed face: run u the other way, which turns the normal over.
                 int ua = reversed ? nu + 1 - a : a;
                 P(f, bezier->Pole(ua, b));
-                fprintf(f, " %.17g\n", bezier->Weight(ua, b));
+                Put(f, " %.17g\n", bezier->Weight(ua, b));
             }
         }
         for(TopExp_Explorer wx(face, TopAbs_WIRE); wx.More(); wx.Next()) {
@@ -857,12 +936,21 @@ static bool WriteExact(FILE *f, const TopoDS_Shape &original, double size,
                 }
             }
             if(loop.empty()) continue;
-            fprintf(f, "W %d\n", (int)loop.size());
-            for(auto &e : loop) fprintf(f, "%d %d\n", e.first, e.second);
+            Put(f, "W %d\n", (int)loop.size());
+            for(auto &e : loop) Put(f, "%d %d\n", e.first, e.second);
         }
-        fprintf(f, "E\n");
+        Put(f, "E\n");
     }
     if(notPatches > 0) { *why = "a face isn't a Bezier patch"; return false; }
+    return true;
+}
+
+static bool EndsWith(const char *s, const char *end) {
+    size_t a = strlen(s), b = strlen(end);
+    if(a < b) return false;
+    for(size_t i = 0; i < b; i++) {
+        if(tolower((unsigned char)s[a - b + i]) != end[i]) return false;
+    }
     return true;
 }
 
@@ -888,11 +976,19 @@ int main(int argc, char **argv) {
         Progress(1, "reading");
         Interface_Static::SetCVal("xstep.cascade.unit", "MM");
         STEPControl_Reader reader;
-        if(reader.ReadFile(in) != IFSelect_RetDone) Fail("this isn't a STEP file that can be read");
-        Progress(10, "reading");
-        Interface_Static::SetCVal("xstep.cascade.unit", "MM");
-        reader.TransferRoots();
-        TopoDS_Shape shape = reader.OneShape();
+        TopoDS_Shape shape;
+        // (On RISC OS it's named x/brp.)
+        bool brep = EndsWith(in, ".brp") || EndsWith(in, "/brp");
+        if(brep) {
+            BRep_Builder builder;
+            if(!BRepTools::Read(shape, in, builder)) Fail("this isn't a shape file (.brp) that can be read");
+        } else {
+            if(reader.ReadFile(in) != IFSelect_RetDone) Fail("this isn't a STEP file that can be read");
+            Progress(10, "reading");
+            Interface_Static::SetCVal("xstep.cascade.unit", "MM");
+            reader.TransferRoots();
+            shape = reader.OneShape();
+        }
         if(shape.IsNull()) Fail("the STEP file holds no shape");
         {
             TopExp_Explorer faces(shape, TopAbs_FACE);
@@ -908,7 +1004,7 @@ int main(int argc, char **argv) {
         if(chord <= 0) chord = std::max(size/2000, 1e-4);
 
         ColourMap colours;
-        ReadColours(reader, &colours);
+        if(!brep) ReadColours(reader, &colours);
 
         std::vector<Triangle> tris;
         MeshOf(shape, chord, angle*M_PI/180, colours, &tris);
@@ -929,9 +1025,9 @@ int main(int argc, char **argv) {
 
         FILE *f = fopen(out, "w");
         if(f == NULL) Fail("can't write the output file");
-        fprintf(f, "SSTEP 2\n");
-        fprintf(f, "B %.17g %.17g %.17g %.17g %.17g %.17g\n", x0, y0, z0, x1, y1, z1);
-        fprintf(f, "T %d %d\n", solids, stackedSolids);
+        Put(f, "SSTEP 2\n");
+        Put(f, "B %.17g %.17g %.17g %.17g %.17g %.17g\n", x0, y0, z0, x1, y1, z1);
+        Put(f, "T %d %d\n", solids, stackedSolids);
         WriteReferences(f, shape);
 
         // The exact shape goes to a file of its own first, so that a failure
@@ -954,23 +1050,27 @@ int main(int argc, char **argv) {
             }
         }
         if(exact) {
-            fprintf(f, "X 1\n");
+            Put(f, "X 1\n");
+            Flush(f);
+            Flush(fx);
             rewind(fx);
             char buffer[65536];
             size_t n;
             while((n = fread(buffer, 1, sizeof(buffer), fx)) > 0) fwrite(buffer, 1, n, f);
         } else {
-            fprintf(f, "X 0 %s\n", why.c_str());
+            Put(f, "X 0 %s\n", why.c_str());
         }
+        Flush(fx);
         fclose(fx);
         remove(exactPath.c_str());
 
         Progress(90, "writing");
-        fprintf(f, "M %u\n", (unsigned)tris.size());
+        Put(f, "M %u\n", (unsigned)tris.size());
         for(const Triangle &t : tris) {
-            P(f, t.a); P(f, t.b); P(f, t.c); fprintf(f, " %d\n", t.colour);
+            P(f, t.a); P(f, t.b); P(f, t.c); Put(f, " %d\n", t.colour);
         }
-        fprintf(f, "END\n");
+        Put(f, "END\n");
+        Flush(f);
         if(fclose(f) != 0) Fail("can't write the output file");
         Progress(100, done);
     } catch(const Standard_Failure &e) {

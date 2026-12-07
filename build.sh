@@ -34,12 +34,12 @@ if [ ! -f "$S/.riscos-patched" ]; then
     fetch "$S/extlib/freetype" https://github.com/freetype/freetype.git "$FREETYPE_COMMIT"
     git -C "$S" apply "$HERE/patches/solvespace-riscos.patch"
     cp "$HERE/src/guiriscos.cpp" "$HERE/src/riscos_compat.h" "$S/src/platform/"
-    cp "$HERE/src/importstep.cpp" "$S/src/"
+    cp "$HERE/src/importstep.cpp" "$HERE/src/importfcstd.cpp" "$S/src/"
     : > "$S/.riscos-patched"
 else
-    # The port's own two files are copied every time, so they can be edited here.
+    # The port's own files are copied every time, so they can be edited here.
     cp "$HERE/src/guiriscos.cpp" "$HERE/src/riscos_compat.h" "$S/src/platform/"
-    cp "$HERE/src/importstep.cpp" "$S/src/"
+    cp "$HERE/src/importstep.cpp" "$HERE/src/importfcstd.cpp" "$S/src/"
 fi
 
 # MIXED=1 (the default): a "mixed" program, which loads OpenGL from

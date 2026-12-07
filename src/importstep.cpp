@@ -27,6 +27,8 @@ namespace SolveSpace {
 namespace Platform {
 // On RISC OS the converter is run by the Wimp layer (guiriscos.cpp).
 bool RunStepConverter(const std::string &in, const std::string &out, std::string *error);
+bool RunStepConverterWith(const std::vector<std::string> &args, std::string *status,
+                          std::string *error);
 std::string StepCacheDirectory();
 }
 
@@ -670,13 +672,34 @@ bool StepMeshIsClosed(SMesh *mesh) {
         fprintf(stderr, "  mesh: %d triangles, naked or crossing %d, open edges at 1e-6 %d, at 1e-4 %d, at 1e-2 %d\n",
                 mesh->l.n, naked, OpenEdges(mesh, 1e-6), OpenEdges(mesh, 1e-4), OpenEdges(mesh, 1e-2));
     }
+    // (Test aid: SOLVESPACE_MESHDUMP=file writes the mesh checked last as a
+    // binary STL.)
+    if(const char *dump = closed ? NULL : getenv("SOLVESPACE_MESHDUMP")) {
+        if(FILE *f = fopen(dump, "wb")) {
+            char hdr[80] = {};
+            fwrite(hdr, 1, 80, f);
+            uint32_t n = mesh->l.n;
+            fwrite(&n, 4, 1, f);
+            for(const STriangle &t : mesh->l) {
+                float v[12] = { 0, 0, 0,
+                    (float)t.a.x, (float)t.a.y, (float)t.a.z, (float)t.b.x, (float)t.b.y, (float)t.b.z,
+                    (float)t.c.x, (float)t.c.y, (float)t.c.z };
+                uint16_t z = 0;
+                fwrite(v, 4, 12, f);
+                fwrite(&z, 2, 1, f);
+            }
+            fclose(f);
+        }
+    }
     return closed;
 }
 
 bool IsStepFile(const Platform::Path &filename) {
     std::string ext = filename.Extension();
     for(char &c : ext) c = (char)tolower((unsigned char)c);
-    return ext == "step" || ext == "stp";
+    // (.brp: an OpenCASCADE shape, as FreeCAD keeps a feature's result; see
+    // importfcstd.cpp.)
+    return ext == "step" || ext == "stp" || ext == "brp";
 }
 
 //-----------------------------------------------------------------------------

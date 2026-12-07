@@ -22,6 +22,8 @@ Set solvespace$LD$Env "LD_LIBRARY_PATH=/MesaLibs:"
 | The OpenGL libraries can use threads.
 RMEnsure PThreadTicker 0.03 RMLoad <SolveSpace$Dir>.PThrTicker
 | The slot has to hold the whole program; its working memory is in a
-| dynamic area, and the libraries are in !SharedLibs' own.
-WimpSlot -min 8192K -max 8192K
+| dynamic area, and the libraries are in !SharedLibs' own. 8192K stopped
+| being enough ("Insufficient memory for application") when the program
+| grew past 6.5 MB with the FreeCAD importer, so there's room to spare.
+WimpSlot -min 10240K -max 10240K
 Run <SolveSpace$Dir>.solvespace %*0

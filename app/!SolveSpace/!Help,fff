@@ -7,7 +7,7 @@ export STL files for a 3D printer's slicer, STEP, DXF, SVG, PDF and more.
 
   https://solvespace.com/        the manual and tutorials
 
-This is test build of a port to the RISC OS desktop. It draws with OpenGL
+This is test build 7 of a port to the RISC OS desktop. It draws with OpenGL
 ES 2 through riscos-mesa: on the GPU where !RISC3D has a driver for it,
 otherwise in software (slower, especially with big models).
 
@@ -72,6 +72,23 @@ says so when it links it.
 If a group can't cut or add to a linked part with exact surfaces, it is
 done with triangle meshes by itself ("force NURBS surfaces to triangle
 mesh" gets ticked for that group).
+
+FreeCAD documents (part/FCStd) can be dragged to the drawing too, or
+chosen with File > Import; start with a new, empty sketch. A PartDesign
+part is built again the way FreeCAD built it: each sketch in a workplane
+at its place, with its constraints (construction lines stay construction
+lines), then the pads, pockets, revolutions, grooves, polar and linear
+patterns and mirrors, with FreeCAD's lengths and angles as dimensions you
+can change. Each Body shown in FreeCAD is built in turn; hidden ones are
+left out. SolveSpace can't make fillets, chamfers, holes, helices, lofts
+or sweeps, nor pads and pockets "up to a face": at those (and at any
+feature its exact surfaces can't cut or add) the part becomes FreeCAD's
+own shape, kept in a part-FreeCAD directory beside the file and read by
+StepConv, and the features after them are built on it. Changing a
+feature before one of those doesn't reach past it. A message at the end
+lists what was built and every place FreeCAD's shape was used. A document
+with sketches but no features lists them, to import one at a time into
+the workplane that's active.
 
 Opening asks for a file: drag it to the Open window. A /slvs file can also
 be dragged to the drawing, the property browser or the icon bar icon at
