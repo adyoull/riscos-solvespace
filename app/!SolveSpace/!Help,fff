@@ -7,7 +7,7 @@ export STL files for a 3D printer's slicer, STEP, DXF, SVG, PDF and more.
 
   https://solvespace.com/        the manual and tutorials
 
-This is test build 7 of a port to the RISC OS desktop. It draws with OpenGL
+This is test build 8 of a port to the RISC OS desktop. It draws with OpenGL
 ES 2 through riscos-mesa: on the GPU where !RISC3D has a driver for it,
 otherwise in software (slower, especially with big models).
 
@@ -56,7 +56,7 @@ running (the Filer must have seen !CuraSlice). SolveSpace then shows the
 exported mesh: Escape returns to the drawing.
 
 STEP files (parts from FreeCAD and other CAD programs, named part/step or
-part/stp) and STL meshes (part/stl) can be linked into the sketch that is
+part/stp) and STL meshes (part/stl, binary or text) can be linked into the sketch that is
 open: drag the file to the drawing window, or choose New Group > Link /
 Assemble and drag it to the Open window. A STEP file is read by StepConv,
 a program in the application built on OpenCASCADE; the desktop waits, with
@@ -89,6 +89,26 @@ feature before one of those doesn't reach past it. A message at the end
 lists what was built and every place FreeCAD's shape was used. A document
 with sketches but no features lists them, to import one at a time into
 the workplane that's active.
+
+An STL mesh whose triangles' corners are listed the wrong way round
+(SolveSpace would show it all as back faces, in red) is turned round when
+it is linked. A file that can't be read gives a message and isn't added.
+
+Drawing in software (no !RISC3D driver for the machine) is slow with big
+parts. While the view is turned, panned or zoomed, or something is
+dragged, a frame that would take long is drawn quickly instead: without
+the outlines, and with a simpler copy of big meshes. The whole picture is
+drawn again as soon as you stop. To have every frame drawn in full, untick
+"quick drawing while moving, if slow" on the configuration page (the
+property browser's home page, then "configuration").
+
+SolveSpace on other systems can't read STEP files, FreeCAD's shapes or
+text STL files. With "compatibility mode" ticked on the configuration
+page, saving part/slvs also writes part-compat/slvs, in which each of
+those linked parts is replaced by a binary STL copy in the directory
+part-compat-parts. Copy part-compat/slvs, that directory and any other
+linked files together to the other computer. Dimensions on points of a
+linked STEP part may not come across, as the STL copy has other points.
 
 Opening asks for a file: drag it to the Open window. A /slvs file can also
 be dragged to the drawing, the property browser or the icon bar icon at

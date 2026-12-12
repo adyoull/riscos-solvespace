@@ -6,12 +6,14 @@ with [riscos-crossdev](https://github.com/adyoull/riscos-crossdev) and drawn
 with OpenGL ES 2 through [riscos-mesa](https://github.com/adyoull/riscos-mesa).
 RISC3D decides at run time whether that is the GPU or software.
 
-**State: test build 7 (7 Dec 2026). It runs on a Raspberry Pi 4 under RISC OS
-5 with RISC3D's V3DRender driver (the GPU):** drawing, the menus, shortcuts,
-the message and save boxes, saving a /slvs file and exporting an STL were
-all checked there, driven remotely. See "Tested on the Pi" below. New in
-test 7: FreeCAD documents (`/FCStd`) are built again as SolveSpace groups
-(see "Test 7" at the end).
+**State: test build 8 (12 Dec 2026). It runs on a Raspberry Pi 4 under RISC OS
+5 with RISC3D's V3DRender driver (the GPU) or in software, and on RISC OS on
+Linux:** drawing, the menus, shortcuts, the message and save boxes, saving a
+/slvs file and exporting an STL were all checked there, driven remotely. See
+"Tested on the Pi" below. New in test 8: much faster drawing of big meshes
+in software, text STL files, inside-out STLs turned round, and a
+compatibility mode for SolveSpace on other systems (see "Test 8" at the
+end). Test 7 added FreeCAD documents (`/FCStd`).
 
 ## User guide
 
@@ -50,7 +52,7 @@ On a Raspberry Pi 4 (RISC OS 5, RISC3D with V3DRender):
 
 ## Building
 
-    . $RCD_DIR/env.sh                 # riscos-crossdev v1.14, devkit 20.3.5-24
+    . $RCD_DIR/env.sh                 # riscos-crossdev v1.15, devkit 20.3.5-24
     ./build.sh                        # -> dist/SolveSpace-<VERSION>.zip
 
 It needs Eigen 3's headers (`EIGEN_DIR`, default `/usr/include/eigen3`).
@@ -248,8 +250,8 @@ exact, 46 clean cuts. **None of test 6c has run on RISC OS.**
 - Dragging the save box's file icon to a directory display; the Open box;
   dropping a /slvs file on a window.
 - Help > Language.
-- Software rendering (`RISC3D$Disable`), RISC OS on Linux, EX0 EY0 modes on
-  real hardware, large models.
+- EX0 EY0 modes on real hardware. (Software drawing, `RISC3D$Disable` on the
+  Pi, and RISC OS on Linux were tried for test 8: see "Test 8".)
 - Typing in the Open box; the save box's kind-of-file line after typing.
 - The mixed program with !MesaLibs 20.3.5-24, and on a machine without
   !MesaLibs (the error box).
@@ -473,4 +475,90 @@ report.
   find an ear").
 - **`!Run`:** WimpSlot 10240K (8192K gave "Insufficient memory for
   application" once the program passed 6.5 MB).
+
+## Test 8: big meshes in software, text STL, compatibility mode (8 to 12 Dec 2026)
+
+Built with riscos-crossdev v1.15 (UnixLib 5.0.3.13). StepConv is test 7's,
+unchanged. It still needs !SharedLibs and !MesaLibs 20.3.5-24 or later.
+Every change is under `__riscos__`.
+
+### Drawing big meshes in software
+
+On a machine without RISC3D's GPU driver (a Pinebook Pro, RISC OS on Linux,
+or the Pi with `RISC3D$Disable` set), Mesa draws in software and a linked
+mesh of tens of thousands of triangles was very slow.
+
+- **Faster to link.** Merging a mesh's vertices and finding its outline
+  edges used to compare every point with every other; they use hash tables
+  now (`importmesh.cpp`, `polyline.cpp`, `mesh.cpp`). The outline edges are
+  chosen on the CPU and only those are drawn (`gl3shader.cpp`).
+- **Quick drawing while moving.** If a whole frame takes longer than 150 ms,
+  then while the view is turned, panned or zoomed, or a point is dragged,
+  big meshes are drawn from a coarser copy (vertex clustering) without
+  their outlines; the full drawing comes back when the pointer stops.
+  Configuration: "quick drawing while moving, if slow" (on by default; off
+  always draws accurately). `SolveSpace$Draft` 0 or 1 overrides it.
+
+On the Pi in software (`RISC3D$Disable`), with an 82,000-triangle test mesh
+(smooth6) and a 330,000-triangle one (smooth7):
+
+| | Test 7 | Test 8 |
+|---|---|---|
+| smooth6: link | 50.7 s | 8.7 s |
+| smooth6: one step of turning the view | 10 to 20 s | 0.35 s quick, 0.9 s full |
+| smooth7: link | | 32 s |
+| smooth7: one step of turning the view | | 0.37 s quick, 2.25 s full |
+
+### STL files
+
+- **Text (ASCII) STL** files can be linked and imported (a text STL used to
+  be read as binary and fail). "solid" may be in any case, after spaces;
+  CRLF line ends are fine. A file that is neither gives a message.
+- **Binary or text** is decided by the size the triangle count gives, not
+  by the word "solid" at the start (some binary files start with it). A
+  binary file that is cut short gives a message instead of a broken mesh.
+- **Inside-out STLs** (triangles wound the wrong way, so the whole part was
+  drawn in red as back faces) are turned round when their volume comes out
+  negative.
+
+Checked on Linux: an 81,920-triangle text file gives the same 81,920
+triangles and 40,962 vertices as its binary twin; so does an upper-case
+copy with CRLF line ends; Raik's three text STLs give exactly the triangles
+of his own converter's binary files.
+
+### After a failed link
+
+When a linked file can't be read, no group is added and the message comes
+once. (Before, an empty group was left and the message came back at every
+regeneration.) The file is read before the group is made.
+
+### Compatibility mode
+
+SolveSpace on Windows, Linux and macOS can't read what this port links
+(STEP files, FreeCAD shapes, text STL). With "compatibility mode" ticked in
+the configuration, saving `part/slvs` also writes `part-compat/slvs` and a
+directory `part-compat-parts` holding each linked STEP, FreeCAD shape or
+text STL as a binary STL (`<name>-gNNN/stl`), which the copy links instead.
+A group that replaces what was before it (a FreeCAD shape) becomes a union,
+with the groups before it suppressed. Dimensions on points of a linked STEP
+file may not come across, as the copy has only the mesh.
+
+Checked with SolveSpace 3.1 on Linux (`solvespace-cli`): the 17 FreeCAD
+library parts' copies open; 12 have the same volume, three are within
+0.5%, one 1.3%, and one (pde) comes out wrong in 3.1's own Booleans.
+
+### Tested
+
+- **On the Pi (8 and 10 Dec, software):** the timings above; after a failed
+  link no group was added and the message didn't come back; an inside-out
+  STL was turned round and drawn blue; compatibility mode wrote its copy
+  and parts directory, and SolveSpace 3.1 on Linux opened the Pi's copy.
+- **On RISC OS on Linux (12 Dec), the release zip's program:** the two new
+  configuration options; a text STL that isn't one (the message, and no
+  group added); an 81,920-triangle text STL linked; quick and full frames
+  while turning the view; a save in compatibility mode (`blob-compat/slvs`
+  and `blob-compat-parts.asc6-g003/stl`, a binary STL of 81,920 triangles,
+  which SolveSpace 3.1 opened); an inside-out STL turned round. The
+  pictures in the release notes are from there.
+- Text STL files have been read on RISC OS on Linux, not yet on the Pi.
 

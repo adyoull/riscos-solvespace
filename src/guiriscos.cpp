@@ -717,7 +717,26 @@ static struct {
     WindowImplRiscos   *lastClickWindow = NULL;
     bool                wheelValid = false;
     int                 wheel = 0;
+    unsigned            wheelTime = 0;          // when the wheel last turned
 } mouse;
+
+// Quick frames while the view moves. Drawn in software, a big solid's
+// outlines take most of each frame's time: a part of a few hundred thousand
+// triangles took seconds a frame. While a button is held and the pointer
+// moves, or the wheel has turned in the last DRAFT_WHEEL_CS, a window whose
+// last whole frame took longer than DRAFT_SLOW_MS draws without them
+// (renderDraft, render.h), and once the view stops, a whole frame again.
+// The configuration page can turn this off (SS.quickDrawing). For tests,
+// SolveSpace$Draft: "0" never (and outlines not chosen on the CPU either),
+// "1" whatever the frames take.
+static const double   DRAFT_SLOW_MS = 150.0;
+static const unsigned DRAFT_WHEEL_CS = 40;
+static int draftSetting = -1;       // -1: read SolveSpace$Draft first
+static void ReadDraftSetting() {
+    if(draftSetting >= 0) return;
+    std::string v = ReadVariable("SolveSpace$Draft");
+    draftSetting = v.empty() ? 2 : (v[0] == '0' ? 0 : 1);
+}
 
 //-----------------------------------------------------------------------------
 // A writable icon that has just been given the caret
@@ -1224,6 +1243,26 @@ public:
 
     void Invalidate() override { needsRender = changed = true; }
 
+    double   lastWholeMs = 0;       // how long the last whole frame took
+    bool     draftShown = false;    // the last frame was a quick one
+
+    // Is the view of this window being moved: a button held and dragged in
+    // it, or the wheel turned a moment ago?
+    bool ViewMoving() const {
+        if(mouse.heldWindow == this && mouse.held != MouseEvent::Button::NONE &&
+           !mouse.menuPending) return true;
+        return mouse.under == this && mouse.wheelValid &&
+               (int)(NowCs() - mouse.wheelTime) < (int)DRAFT_WHEEL_CS;
+    }
+
+    bool WantDraft() const {
+        ReadDraftSetting();
+        if(draftSetting == 0 || !ViewMoving()) return false;
+        if(draftSetting == 1) return true;
+        // The configuration page's choice: quick, or always accurate.
+        return SS.quickDrawing && lastWholeMs > DRAFT_SLOW_MS;
+    }
+
     void Render() {
         bool wasChanged = changed;
         needsRender = changed = false;
@@ -1231,8 +1270,43 @@ public:
 
         if(!eglMakeCurrent(eglDisplay, surface, surface, context)) return;
         SurfaceSize(&renderedWidth, &renderedHeight);
+        static int frameTimes = -1;
+        if(frameTimes < 0) frameTimes = getenv("SOLVESPACE_FRAMETIME") != NULL;
+        renderDraft = WantDraft();
+        // The rough copies of big meshes are made only once frames are slow;
+        // if a quick frame needs them and they weren't made, send the
+        // drawing again (Group::Draw's display items are kept: this costs
+        // the sending, not the model's regeneration).
+        renderMakeDrafts = draftSetting == 1 ||
+                           (draftSetting != 0 && SS.quickDrawing && lastWholeMs > DRAFT_SLOW_MS);
+        if(renderDraft && renderDraftMissing) {
+            renderDraftMissing = false;
+            SS.GW.persistentDirty = true;
+        }
+        // Big outline lists are sent with only the outlines that show,
+        // chosen on the CPU (no pixel changes; see gl3shader.cpp).
+        renderChooseOutlines = draftSetting != 0;
+        struct timespec t0, t1, t2;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
         onRender();
+        if(frameTimes) glFinish();
+        clock_gettime(CLOCK_MONOTONIC, &t1);
         eglSwapBuffers(eglDisplay, surface);
+        auto ms = [](const timespec &a, const timespec &b) {
+            return (b.tv_sec - a.tv_sec) * 1000.0 + (b.tv_nsec - a.tv_nsec) / 1e6;
+        };
+        if(renderDraft) {
+            draftShown = true;
+        } else {
+            draftShown = false;
+            lastWholeMs = ms(t0, t1);
+        }
+        renderDraft = false;
+        if(frameTimes) {
+            clock_gettime(CLOCK_MONOTONIC, &t2);
+            fprintf(stderr, "frame %dx%d%s: draw %.1f ms, swap %.1f ms\n", renderedWidth,
+                    renderedHeight, draftShown ? " (quick)" : "", ms(t0, t1), ms(t1, t2));
+        }
 
         // On the GPU, riscos-mesa (from 20.3.5-25) overlaps frames: a swap
         // shows the frame before the one just drawn. That suits a game, but
@@ -1644,6 +1718,7 @@ static void TrackPointer() {
             mouse.wheelValid = true;
         } else if(delta != 0 && delta >= -64 && delta <= 64 &&
                   mouse.under != NULL && modalDepth == 0 && mouse.under->onMouseEvent) {
+            mouse.wheelTime = NowCs();
             MouseEvent event = mouse.under->MakeMouseEvent(MouseEvent::Type::SCROLL_VERT, x, y);
             event.scrollDelta = delta;
             mouse.under->onMouseEvent(event);
@@ -2560,6 +2635,9 @@ static void StepEventLoop() {
     std::vector<WindowImplRiscos *> current = windows;
     for(WindowImplRiscos *window : current) {
         if(std::find(windows.begin(), windows.end(), window) == windows.end()) continue;
+        // A quick frame was drawn while the view moved: once it stops, draw
+        // the whole frame.
+        if(window->draftShown && !window->ViewMoving()) window->Invalidate();
         if(window->needsRender) window->Render();
     }
     if(quitRequested) return;
@@ -2582,6 +2660,11 @@ static void StepEventLoop() {
         wantNull = true;
     }
     if(mouse.under != NULL || mouse.heldWindow != NULL) {
+        if(!wantNull || (int)(now + 2 - wake) < 0) wake = now + 2;
+        wantNull = true;
+    }
+    for(WindowImplRiscos *window : windows) {
+        if(!window->draftShown) continue;
         if(!wantNull || (int)(now + 2 - wake) < 0) wake = now + 2;
         wantNull = true;
     }
@@ -2856,6 +2939,9 @@ void RunGui() {
     // A check of the FreeCAD importer, without the desktop: "file|what".
     // The file is named as on RISC OS, and passed on as a dragged file
     // would be, as a Unix name.
+#if defined(RISCOS_HOST_TEST)
+    if(getenv("SOLVESPACE_COMPATTEST")) SS.compatibilityMode = true;
+#endif
     if(const char *fcstd = getenv("SOLVESPACE_FCSTDCHECK")) {
         if(*fcstd != 0) {
             // Names given as on RISC OS are passed on as Unix ones, as the
@@ -2881,8 +2967,29 @@ void RunGui() {
     }
 #if defined(RISCOS_HOST_TEST)
     // The Linux test can't drag a file in: this links one as a drop would.
+    // Several files, separated by ";", are linked one after another.
     if(const char *link = getenv("SOLVESPACE_STEPLINK")) {
-        if(*link != 0) Group::MenuGroup(Command::GROUP_LINK, Platform::Path::From(link));
+        std::string list = link;
+        size_t start = 0;
+        while(start < list.size()) {
+            size_t end = list.find(';', start);
+            if(end == std::string::npos) end = list.size();
+            std::string one = list.substr(start, end - start);
+            if(!one.empty()) Group::MenuGroup(Command::GROUP_LINK, Platform::Path::From(one));
+            start = end + 1;
+        }
+    }
+#if defined(RISCOS_HOST_TEST)
+    // And save what was linked (to test compatibility mode).
+    if(const char *save = getenv("SOLVESPACE_SAVEAS")) {
+        SS.SaveToFile(Platform::Path::From(save));
+    }
+#endif
+    // And it can't click the text window's links: this shows the
+    // configuration page.
+    if(getenv("SOLVESPACE_SHOWCONFIG")) {
+        SS.TW.GoToScreen(TextWindow::Screen::CONFIGURATION);
+        SS.ScheduleShowTW();
     }
 #endif
     quitRequested = false;

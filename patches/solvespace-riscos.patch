@@ -170,11 +170,195 @@ index 9574a5b..b9cb630 100644
      elseif(USE_QT_GUI)
          set_target_properties(solvespace PROPERTIES
              OUTPUT_NAME solvespace-qt)
+diff --git a/src/confscreen.cpp b/src/confscreen.cpp
+index 6adbd4d..806f81b 100644
+--- a/src/confscreen.cpp
++++ b/src/confscreen.cpp
+@@ -103,6 +103,16 @@ void TextWindow::ScreenChangeTurntableNav(int link, uint32_t v) {
+     }
+ }
+ 
++#if defined(__riscos__)
++void TextWindow::ScreenChangeQuickDrawing(int link, uint32_t v) {
++    SS.quickDrawing = !SS.quickDrawing;
++}
++
++void TextWindow::ScreenChangeCompatibilityMode(int link, uint32_t v) {
++    SS.compatibilityMode = !SS.compatibilityMode;
++}
++#endif
++
+ void TextWindow::ScreenChangeCameraNav(int link, uint32_t v) {
+     SS.cameraNav = !SS.cameraNav;
+ }
+@@ -365,6 +375,16 @@ void TextWindow::ShowConfiguration() {
+         SS.arcDimDefaultDiameter ? CHECK_TRUE : CHECK_FALSE);
+     Printf(false, "  %Fd%f%Ll%s  display the full path in the title bar%E",
+            &ScreenChangeShowFullFilePath, SS.showFullFilePath ? CHECK_TRUE : CHECK_FALSE);
++#if defined(__riscos__)
++    // Mostly for drawing in software (no 3D acceleration): see guiriscos.cpp.
++    Printf(false, "  %Fd%f%Ll%s  quick drawing while moving, if slow%E",
++           &ScreenChangeQuickDrawing, SS.quickDrawing ? CHECK_TRUE : CHECK_FALSE);
++    Printf(false, "%Fd       (untick to always draw accurately)%E");
++    Printf(false, "  %Fd%f%Ll%s  compatibility mode: saving also%E",
++           &ScreenChangeCompatibilityMode, SS.compatibilityMode ? CHECK_TRUE : CHECK_FALSE);
++    Printf(false, "%Fd       writes a copy for SolveSpace on%E");
++    Printf(false, "%Fd       Windows, Linux and macOS%E");
++#endif
+     Printf(false, "");
+     Printf(false, "%Ft autosave interval (in minutes)%E");
+     Printf(false, "%Ba   %d %Fl%Ll%f[change]%E",
 diff --git a/src/file.cpp b/src/file.cpp
-index bff4412..ef0ffff 100644
+index bff4412..c58940c 100644
 --- a/src/file.cpp
 +++ b/src/file.cpp
-@@ -755,6 +755,9 @@ void SolveSpaceUI::UpgradeLegacyData() {
+@@ -4,6 +4,9 @@
+ // Copyright 2008-2013 Jonathan Westhues.
+ //-----------------------------------------------------------------------------
+ #include "solvespace.h"
++#if defined(__riscos__)
++#include <sys/stat.h>
++#endif
+ 
+ namespace SolveSpace {
+ 
+@@ -286,6 +289,10 @@ void SolveSpaceUI::SaveUsingTable(const Platform::Path &filename, int type) {
+ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename) {
+     // Make sure all the entities are regenerated up to date, since they will be exported.
+     SS.ScheduleShowTW();
++#if defined(__riscos__)
++    // (The compatible copy is written straight after the file itself.)
++    if(!savingCompatibleCopy)
++#endif
+     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+ 
+     for(Group &g : SK.group) {
+@@ -407,9 +414,124 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename) {
+ 
+     fclose(fh);
+ 
++#if defined(__riscos__)
++    // (Not for the autosave file, "part.slvs~".)
++    if(compatibilityMode && !savingCompatibleCopy && filename.HasExtension("slvs")) {
++        SaveCompatibleCopy(filename);
++    }
++#endif
+     return true;
+ }
+ 
++#if defined(__riscos__)
++//-----------------------------------------------------------------------------
++// Compatibility mode: beside "part.slvs", "part-compat.slvs", the same sketch
++// for SolveSpace on other systems, which can't read STEP files or FreeCAD's
++// shapes. Each linked group that has one of those links instead an STL copy
++// of what it was given, in "part-compat-parts". The rest of the sketch is
++// SolveSpace's own and comes across as it is; a dimension or constraint on a
++// point of such a linked part may not, since an STL file gives other points.
++//-----------------------------------------------------------------------------
++static bool WriteStl(const Platform::Path &path, const SMesh &m) {
++    FILE *f = OpenFile(path, "wb");
++    if(!f) return false;
++    char header[80] = {};
++    snprintf(header, sizeof(header), "SolveSpace for RISC OS: a linked part");
++    fwrite(header, 1, 80, f);
++    uint32_t n = (uint32_t)m.l.n;
++    fwrite(&n, 4, 1, f);
++    for(const STriangle &t : m.l) {
++        Vector nv = t.Normal().WithMagnitude(1);
++        float v[12] = { (float)nv.x, (float)nv.y, (float)nv.z,
++                        (float)t.a.x, (float)t.a.y, (float)t.a.z,
++                        (float)t.b.x, (float)t.b.y, (float)t.b.z,
++                        (float)t.c.x, (float)t.c.y, (float)t.c.z };
++        fwrite(v, 4, 12, f);
++        // The colour, as SolveSpace reads it back (importmesh.cpp).
++        uint16_t colour = 0x8000 | ((t.meta.color.red >> 3) << 10) |
++                          ((t.meta.color.green >> 3) << 5) | (t.meta.color.blue >> 3);
++        fwrite(&colour, 2, 1, f);
++    }
++    bool ok = !ferror(f);
++    fclose(f);
++    return ok;
++}
++
++void SolveSpaceUI::SaveCompatibleCopy(const Platform::Path &filename) {
++    Platform::Path dir = filename.Parent();
++    std::string stem = filename.FileStem();
++    Platform::Path copy = dir.Join(stem + "-compat.slvs");
++    Platform::Path parts = dir.Join(stem + "-compat-parts");
++
++    // Each group's link, as it was, to put back afterwards.
++    std::vector<std::pair<hGroup, Platform::Path>> links;
++    bool ok = true;
++    for(Group &g : SK.group) {
++        // STEP parts and FreeCAD shapes, and text STL files (SolveSpace
++        // elsewhere reads only binary ones).
++        if(g.type != Group::Type::LINKED ||
++           !(IsStepFile(g.linkFile) || IsTextStl(g.linkFile))) continue;
++        SMesh m = {};
++        if(!g.impShell.IsEmpty()) {
++            // The converter's own triangles of the exact surfaces, finer than
++            // SolveSpace's, where it kept them; else SolveSpace's.
++            SMesh *fine = StepConverterMesh(g.linkFile);
++            if(fine != NULL) {
++                m.MakeFromCopyOf(fine);
++            } else {
++                g.impShell.TriangulateInto(&m);
++            }
++        }
++        for(const STriangle &t : g.impMesh.l) m.AddTriangle(&t);
++        if(links.empty()) mkdir(parts.raw.c_str(), 0777);
++        Platform::Path stl = parts.Join(ssprintf("%s-g%03x.stl", g.name.c_str(), g.h.v));
++        if(!WriteStl(stl, m)) {
++            Error(_("Couldn't write '%s' for the compatible copy."), stl.raw.c_str());
++            ok = false;
++        }
++        m.Clear();
++        links.emplace_back(g.h, g.linkFile);
++        g.linkFile = stl;
++        if(!ok) break;
++    }
++
++    // A group whose solid replaces the whole part before it (CombineAs::
++    // REPLACE, this port's) is saved as a union, with the solid of every
++    // group before it suppressed, which other systems build the same way.
++    struct Kept { hGroup h; Group::CombineAs combine; bool suppress; };
++    std::vector<Kept> kept;
++    for(Group &g : SK.group) kept.push_back({ g.h, g.meshCombine, g.suppress });
++    for(size_t i = 0; i < SK.groupOrder.n; i++) {
++        Group *g = SK.GetGroup(SK.groupOrder[i]);
++        if(g->meshCombine != Group::CombineAs::REPLACE) continue;
++        g->meshCombine = Group::CombineAs::UNION;
++        for(size_t j = 0; j < i; j++) {
++            Group *before = SK.GetGroup(SK.groupOrder[j]);
++            if(before->IsMeshGroup() || before->type == Group::Type::LINKED) before->suppress = true;
++        }
++    }
++
++    if(ok) {
++        savingCompatibleCopy = true;
++        if(!SaveToFile(copy)) {
++            Error(_("Couldn't write the compatible copy '%s'."), copy.raw.c_str());
++        }
++        savingCompatibleCopy = false;
++    }
++    for(auto &link : links) {
++        Group *g = SK.group.FindByIdNoOops(link.first);
++        if(g) g->linkFile = link.second;
++    }
++    for(const Kept &k : kept) {
++        Group *g = SK.group.FindByIdNoOops(k.h);
++        if(g) {
++            g->meshCombine = k.combine;
++            g->suppress = k.suppress;
++        }
++    }
++}
++#endif
++
+ void SolveSpaceUI::LoadUsingTable(const Platform::Path &filename, char *key, char *val) {
+     int i;
+     for(i = 0; SAVED[i].type != 0; i++) {
+@@ -755,6 +877,9 @@ void SolveSpaceUI::UpgradeLegacyData() {
  // Whether the file is a SolveSpace sketch, rather than a mesh or a board
  static bool IsSketchFile(const Platform::Path &filename) {
      std::string ext = filename.Extension();
@@ -184,7 +368,7 @@ index bff4412..ef0ffff 100644
      return !(ext == "emn" || ext == "EMN" || ext == "stl" || ext == "STL");
  }
  
-@@ -769,6 +772,11 @@ bool SolveSpaceUI::LoadEntitiesFromFile(const Platform::Path &filename, EntityLi
+@@ -769,6 +894,11 @@ bool SolveSpaceUI::LoadEntitiesFromFile(const Platform::Path &filename, EntityLi
          return LinkStl(filename, le, m, sh);    
      } else if(strcmp(filename.Extension().c_str(), "STL")==0) {
          return LinkStl(filename, le, m, sh);    
@@ -211,10 +395,49 @@ index 7b070d6..9d2bd70 100644
  #ifndef __APPLE__
  { 1,  NULL,                             Command::NONE,             0,       KN, NULL   },
 diff --git a/src/group.cpp b/src/group.cpp
-index 7e80436..da55cae 100644
+index 7e80436..c9d41b6 100644
 --- a/src/group.cpp
 +++ b/src/group.cpp
-@@ -398,6 +398,8 @@ void Group::TransformImportedBy(Vector t, Quaternion q) {
+@@ -336,6 +336,26 @@ void Group::MenuGroup(Command id, Platform::Path linkFile) {
+         }
+     }
+ 
++#if defined(__riscos__)
++    // A file to link is read now, before its group is added. Upstream adds
++    // the group and then reads every linked file again: a file that couldn't
++    // be read left its group in the sketch, and its error came back each
++    // time another file was linked, until SolveSpace was restarted.
++    if(g.type == Type::LINKED) {
++        if(!SS.LoadLinkedGroup(&g, LinkValues(), /*checkFiles=*/true)) {
++            g.impEntity.Clear();
++            g.impMesh.Clear();
++            g.impShell.Clear();
++            // (The file's reader has said what was wrong.)
++            return;
++        }
++        // A linked sketch's pictures, as ReloadAllLinked reads them.
++        for(Entity &e : g.impEntity) {
++            if(e.type == Entity::Type::IMAGE) SS.ReloadLinkedImage(g.linkFile, &e.file, false);
++        }
++    }
++#endif
++
+     SS.GW.ClearSelection();
+     SS.UndoRemember();
+ 
+@@ -353,9 +373,11 @@ void Group::MenuGroup(Command id, Platform::Path linkFile) {
+     SK.group.AddAndAssignId(&g);
+     Group *gg = SK.GetGroup(g.h);
+ 
++#if !defined(__riscos__)
+     if(gg->type == Type::LINKED) {
+         SS.ReloadAllLinked(SS.saveFile);
+     }
++#endif
+     gg->clean = false;
+     SS.GW.activeGroup = gg->h;
+     SS.GenerateAll();
+@@ -398,6 +420,8 @@ void Group::TransformImportedBy(Vector t, Quaternion q) {
  }
  
  bool Group::IsForcedToMeshBySource(Sketch *sketch) const {
@@ -409,6 +632,514 @@ index 4498699..95cd8d2 100644
          outm.Clear();
          thism.Clear();
          prevm.Clear();
+diff --git a/src/importmesh.cpp b/src/importmesh.cpp
+index 3a564a0..028e64d 100644
+--- a/src/importmesh.cpp
++++ b/src/importmesh.cpp
+@@ -8,6 +8,9 @@
+ #include "sketch.h"
+ #include <cstring>
+ #include <vector>
++#include <strings.h>
++#include <unordered_map>
++#include <cmath>
+ 
+ #define MIN_POINT_DISTANCE 0.001
+ 
+@@ -32,21 +35,54 @@ static bool isEdgeVertex(vertex &v) {
+     }
+     return result;
+ }
+-// This function has poor performance, used inside a loop it is O(n**2)
+-static void addUnique(std::vector<vertex> &lv, Vector &p, Vector &n) {
+-    unsigned int i;
+-    for(i=0; i<lv.size(); i++) {
+-        if(lv[i].p.Equals(p, MIN_POINT_DISTANCE)) {
+-            break;
++// Finds the vertex at p, or adds one, and keeps the normal n there. The
++// first vertex in the list within MIN_POINT_DISTANCE of p is the one used,
++// as a search of the whole list would find; the vertices are kept in a grid
++// of cells MIN_POINT_DISTANCE wide, so only the 27 cells around p are
++// searched (a whole-list search made reading a big STL file take hours).
++struct VertexGrid {
++    struct Key {
++        int64_t x, y, z;
++        bool operator==(const Key &o) const { return x == o.x && y == o.y && z == o.z; }
++    };
++    struct KeyHash {
++        size_t operator()(const Key &k) const {
++            uint64_t h = (uint64_t)k.x * 0x9E3779B97F4A7C15ull;
++            h ^= (uint64_t)k.y * 0xC2B2AE3D27D4EB4Full + (h << 6) + (h >> 2);
++            h ^= (uint64_t)k.z * 0x165667B19E3779F9ull + (h << 6) + (h >> 2);
++            return (size_t)h;
+         }
++    };
++    std::unordered_map<Key, std::vector<unsigned>, KeyHash> cells;
++    static Key KeyOf(const Vector &p) {
++        return { (int64_t)floor(p.x / MIN_POINT_DISTANCE),
++                 (int64_t)floor(p.y / MIN_POINT_DISTANCE),
++                 (int64_t)floor(p.z / MIN_POINT_DISTANCE) };
+     }
+-    if(i==lv.size()) {
++};
++
++static void addUnique(std::vector<vertex> &lv, VertexGrid &grid, Vector &p, Vector &n) {
++    VertexGrid::Key k = VertexGrid::KeyOf(p);
++    unsigned found = (unsigned)lv.size();
++    for(int dx = -1; dx <= 1; dx++) {
++        for(int dy = -1; dy <= 1; dy++) {
++            for(int dz = -1; dz <= 1; dz++) {
++                auto it = grid.cells.find({ k.x + dx, k.y + dy, k.z + dz });
++                if(it == grid.cells.end()) continue;
++                for(unsigned i : it->second) {
++                    if(i < found && lv[i].p.Equals(p, MIN_POINT_DISTANCE)) found = i;
++                }
++            }
++        }
++    }
++    if(found == lv.size()) {
+         vertex v;
+         v.p = p;
+         lv.push_back(v);
++        grid.cells[k].push_back(found);
+     }
+     // we could improve a little by only storing unique normals
+-    lv[i].normal.push_back(n);
++    lv[found].normal.push_back(n);
+ };
+ 
+ // Make a new point - type doesn't matter since we will make a copy later
+@@ -117,6 +153,102 @@ static hEntity newLine(EntityList *el, int *id, hEntity p0, hEntity p1) {
+     return en.h;
+ }
+ 
++#if defined(__riscos__)
++// A text STL file:
++//   solid name
++//     facet normal nx ny nz
++//       outer loop
++//         vertex x y z   (three of them)
++//       endloop
++//     endfacet
++//   endsolid name
++// Words are read in any case, a file may hold several solids, and lines may
++// end in CR LF. A facet without exactly three vertices is left out.
++static bool ReadTextStl(const std::string &data, std::vector<STriangle> *out) {
++    const char *p = data.c_str(), *end = p + data.size();
++    auto skipSpace = [&]() { while(p < end && isspace((unsigned char)*p)) p++; };
++    auto word = [&](std::string *w) {
++        skipSpace();
++        const char *s = p;
++        while(p < end && !isspace((unsigned char)*p)) p++;
++        w->assign(s, p - s);
++        for(char &c : *w) c = (char)tolower((unsigned char)c);
++        return !w->empty();
++    };
++    auto number = [&](double *v) {
++        skipSpace();
++        char *e;
++        *v = strtod(p, &e);
++        if(e == p) return false;
++        p = e;
++        return true;
++    };
++    auto readVector = [&](Vector *v) {
++        return number(&v->x) && number(&v->y) && number(&v->z);
++    };
++
++    std::string w;
++    STriangle tr = {};
++    Vector corners[3];
++    int nCorners = 0, skipped = 0;
++    bool inFacet = false;
++    while(word(&w)) {
++        if(w == "facet") {
++            tr = {};
++            nCorners = 0;
++            inFacet = true;
++            std::string n;
++            const char *before = p;
++            if(word(&n) && n == "normal") {
++                Vector normal;
++                if(readVector(&normal)) tr.an = tr.bn = tr.cn = normal;
++            } else {
++                p = before;
++            }
++        } else if(w == "vertex" && inFacet) {
++            Vector v;
++            if(!readVector(&v)) { inFacet = false; skipped++; continue; }
++            if(nCorners < 3) corners[nCorners] = v;
++            nCorners++;
++        } else if(w == "endfacet" && inFacet) {
++            inFacet = false;
++            if(nCorners != 3) { skipped++; continue; }
++            tr.a = corners[0];
++            tr.b = corners[1];
++            tr.c = corners[2];
++            tr.meta.color = RgbaColor::From(90, 120, 140);
++            out->push_back(tr);
++        }
++        // "solid", names, "outer", "loop", "endloop", "endsolid": nothing to do.
++    }
++    if(skipped > 0) dbp("text STL: %d facets left out", skipped);
++    return !out->empty();
++}
++#endif
++
++#if defined(__riscos__)
++// Is this a text STL file, which SolveSpace on other systems can't read?
++// (For compatibility mode, file.cpp.)
++bool IsTextStl(const Platform::Path &filename) {
++    if(!filename.HasExtension("stl")) return false;
++    FILE *f = OpenFile(filename, "rb");
++    if(!f) return false;
++    char head[84] = {};
++    size_t got = fread(head, 1, 84, f);
++    fseek(f, 0, SEEK_END);
++    long size = ftell(f);
++    fclose(f);
++    std::string start(head, got);
++    size_t first = start.find_first_not_of(" \t\r\n");
++    if(first == std::string::npos || got < first + 5 ||
++       strncasecmp(head + first, "solid", 5) != 0) return false;
++    uint32_t count = 0;
++    if(got >= 84) memcpy(&count, head + 80, 4);
++    uint64_t needed = 84 + 50 * (uint64_t)count;
++    return !(got >= 84 && (uint64_t)size >= needed && (uint64_t)size < needed + 50);
++}
++#endif
++
+ bool LinkStl(const Platform::Path &filename, EntityList *el, SMesh *m, SShell *sh) {
+     dbp("\nLink STL triangle mesh.");
+     el->Clear();
+@@ -130,17 +262,54 @@ bool LinkStl(const Platform::Path &filename, EntityList *el, SMesh *m, SShell *s
+ 
+     char str[80] = {};
+     f.read(str, 80);
+-    
++
++#if defined(__riscos__)
++    // A binary file's size is 84 bytes and 50 for each triangle. Some
++    // programs begin a binary file's header with "solid" too, so a file of
++    // that size is read as binary whatever its header says; and one too short
++    // for the triangles its header counts has been cut off.
++    uint32_t count = 0;
++    if(data.size() >= 84) memcpy(&count, data.data() + 80, 4);
++    uint64_t needed = 84 + 50 * (uint64_t)count;
++    // ("solid" in any case, after any spaces.)
++    size_t first = data.find_first_not_of(" \t\r\n");
++    bool solidHeader = first != std::string::npos && data.size() >= first + 5 &&
++                       strncasecmp(data.c_str() + first, "solid", 5) == 0;
++    bool binarySize = data.size() >= 84 && data.size() >= needed &&
++                      (!solidHeader || data.size() < needed + 50);
++    if(!binarySize && !solidHeader) {
++        Error(_("The STL file '%s' is shorter than its header says: it may have "
++                "been cut off."), filename.raw.c_str());
++        return false;
++    }
++    // A text ("ASCII") STL file: its facets are read here, and used below
++    // as the binary file's are.
++    std::vector<STriangle> textTriangles;
++    bool text = !binarySize && solidHeader;
++    if(text) {
++        if(!ReadTextStl(data, &textTriangles)) {
++            Error(_("The text STL file '%s' has no triangles that could be read."),
++                  filename.raw.c_str());
++            return false;
++        }
++    }
++#else
+     if(0==memcmp("solid", str, 5)) {
+     // just returning false will trigger the warning that linked file is not present
+     // best solution is to add an importer for text STL.
+         Message(_("Text-formated STL files are not currently supported"));
+         return false;
+     }
++#endif
+     
+     uint32_t n;
+     uint32_t color;
+     
++#if defined(__riscos__)
++    if(text) {
++        n = (uint32_t)textTriangles.size();
++    } else
++#endif
+     f.read((char*)&n, 4);
+     dbp("%d triangles", n);
+     
+@@ -148,10 +317,25 @@ bool LinkStl(const Platform::Path &filename, EntityList *el, SMesh *m, SShell *s
+     float xn,yn,zn;
+     
+     std::vector<vertex> verts = {};
++    VertexGrid grid;
+     
++#if defined(__riscos__)
++    int firstTriangle = m->l.n;
++#endif
+     for(uint32_t i = 0; i<n; i++) {
+         STriangle tr = {};
+ 
++#if defined(__riscos__)
++        if(text) {
++            tr = textTriangles[i];
++            m->AddTriangle(&tr);
++            Vector normal = tr.Normal().WithMagnitude(1.0);
++            addUnique(verts, grid, tr.a, normal);
++            addUnique(verts, grid, tr.b, normal);
++            addUnique(verts, grid, tr.c, normal);
++            continue;
++        }
++#endif
+         // read the triangle normal
+         f.read((char*)&xn, 4);
+         f.read((char*)&yn, 4);
+@@ -196,12 +380,41 @@ bool LinkStl(const Platform::Path &filename, EntityList *el, SMesh *m, SShell *s
+ 
+         m->AddTriangle(&tr);
+         Vector normal = tr.Normal().WithMagnitude(1.0);
+-        addUnique(verts, tr.a, normal);
+-        addUnique(verts, tr.b, normal);
+-        addUnique(verts, tr.c, normal);
++        addUnique(verts, grid, tr.a, normal);
++        addUnique(verts, grid, tr.b, normal);
++        addUnique(verts, grid, tr.c, normal);
+     }
+     dbp("%d vertices", verts.size());
+ 
++#if defined(__riscos__)
++    // Some programs write their triangles' corners the wrong way round
++    // (clockwise seen from outside), and SolveSpace then shows the whole part
++    // as back faces, in red. Where the file's own normals mostly point the
++    // other way from the corners' order, or (with no normals) the mesh's
++    // volume comes out negative, the corners are turned round.
++    {
++        int agree = 0, disagree = 0;
++        double volume = 0;
++        for(int i = firstTriangle; i < m->l.n; i++) {
++            const STriangle &t = m->l[i];
++            Vector cross = t.b.Minus(t.a).Cross(t.c.Minus(t.a));
++            volume += t.a.Dot(t.b.Cross(t.c)) / 6;
++            if(t.an.MagSquared() < 1e-12 || cross.MagSquared() < 1e-24) continue;
++            if(cross.Dot(t.an) >= 0) agree++; else disagree++;
++        }
++        bool insideOut = (agree + disagree > 0) ? (disagree > 2 * agree) : (volume < 0);
++        if(insideOut) {
++            dbp("STL: corners turned round (normals %d agree, %d don't; volume %g)",
++                agree, disagree, volume);
++            for(int i = firstTriangle; i < m->l.n; i++) {
++                STriangle &t = m->l[i];
++                std::swap(t.b, t.c);
++                std::swap(t.bn, t.cn);
++            }
++        }
++    }
++#endif
++
+     int id = 1;
+ 
+     //add the STL origin and normals
+diff --git a/src/mesh.cpp b/src/mesh.cpp
+index d198698..47ce6ff 100644
+--- a/src/mesh.cpp
++++ b/src/mesh.cpp
+@@ -5,6 +5,7 @@
+ // Copyright 2008-2013 Jonathan Westhues.
+ //-----------------------------------------------------------------------------
+ #include "solvespace.h"
++#include <unordered_map>
+ 
+ #include <set>
+ 
+@@ -1045,7 +1046,10 @@ void SKdNode::MakeCertainEdgesInto(SEdgeList *sel, EdgeKind how, bool coplanarIs
+     }
+ }
+ 
+-void SKdNode::MakeOutlinesInto(SOutlineList *sol, EdgeKind edgeKind) const
++#if !defined(__riscos__)
++#define MakeOutlinesIntoSlow MakeOutlinesInto
++#endif
++void SKdNode::MakeOutlinesIntoSlow(SOutlineList *sol, EdgeKind edgeKind) const
+ {
+     std::vector<STriangle *> tris;
+     ClearTags();
+@@ -1100,6 +1104,176 @@ void SKdNode::MakeOutlinesInto(SOutlineList *sol, EdgeKind edgeKind) const
+     }
+ }
+ 
++#if defined(__riscos__)
++// The same as MakeOutlinesIntoSlow, but each edge's mate is looked up in a
++// hash of the mesh's edges instead of the kd-tree: the tree's search, which
++// also tests the edge against every triangle near it for intersections that
++// outlines don't need, took most of a minute for a mesh of half a million
++// triangles. Points within LENGTH_EPS of one another are counted as one, as
++// Vector::Equals would: each point is given the number of the first point
++// seen within LENGTH_EPS of it. SOLVESPACE_SLOWOUTLINES uses the kd-tree;
++// SOLVESPACE_OUTLINECHECK makes both and says whether they differ.
++namespace {
++struct OutlinePointGrid {
++    struct Key {
++        int64_t x, y, z;
++        bool operator==(const Key &o) const { return x == o.x && y == o.y && z == o.z; }
++    };
++    struct KeyHash {
++        size_t operator()(const Key &k) const {
++            uint64_t h = (uint64_t)k.x * 0x9E3779B97F4A7C15ull;
++            h ^= (uint64_t)k.y * 0xC2B2AE3D27D4EB4Full + (h << 6) + (h >> 2);
++            h ^= (uint64_t)k.z * 0x165667B19E3779F9ull + (h << 6) + (h >> 2);
++            return (size_t)h;
++        }
++    };
++    std::unordered_map<Key, std::vector<uint32_t>, KeyHash> cells;
++    std::vector<Vector> points;
++
++    uint32_t Id(const Vector &p) {
++        Key k = { (int64_t)floor(p.x / LENGTH_EPS), (int64_t)floor(p.y / LENGTH_EPS),
++                  (int64_t)floor(p.z / LENGTH_EPS) };
++        uint32_t found = UINT32_MAX;
++        for(int dx = -1; dx <= 1; dx++) {
++            for(int dy = -1; dy <= 1; dy++) {
++                for(int dz = -1; dz <= 1; dz++) {
++                    auto it = cells.find({ k.x + dx, k.y + dy, k.z + dz });
++                    if(it == cells.end()) continue;
++                    for(uint32_t i : it->second) {
++                        if(i < found && points[i].Equals(p)) found = i;
++                    }
++                }
++            }
++        }
++        if(found == UINT32_MAX) {
++            found = (uint32_t)points.size();
++            points.push_back(p);
++            cells[k].push_back(found);
++        }
++        return found;
++    }
++};
++}
++
++void SKdNode::MakeOutlinesInto(SOutlineList *sol, EdgeKind edgeKind) const
++{
++    static int mode = -1;
++    if(mode < 0) {
++        mode = getenv("SOLVESPACE_SLOWOUTLINES") ? 0 : (getenv("SOLVESPACE_OUTLINECHECK") ? 2 : 1);
++    }
++    if(mode == 0) {
++        MakeOutlinesIntoSlow(sol, edgeKind);
++        return;
++    }
++
++    std::vector<STriangle *> tris;
++    ClearTags();
++    ListTrianglesInto(&tris);
++
++    // Each triangle's corners as point numbers, and every edge of the mesh,
++    // from one point to the next, with the triangles that have it.
++    OutlinePointGrid grid;
++    std::vector<uint32_t> ids(tris.size() * 3);
++    for(size_t t = 0; t < tris.size(); t++) {
++        for(int j = 0; j < 3; j++) ids[t * 3 + j] = grid.Id(tris[t]->vertices[j]);
++    }
++    std::unordered_map<uint64_t, std::vector<uint32_t>> edgesFrom;
++    edgesFrom.reserve(tris.size() * 3);
++    for(size_t t = 0; t < tris.size(); t++) {
++        for(int j = 0; j < 3; j++) {
++            uint64_t key = ((uint64_t)ids[t * 3 + j] << 32) | ids[t * 3 + (j + 1) % 3];
++            std::vector<uint32_t> &list = edgesFrom[key];
++            if(list.empty() || list.back() != (uint32_t)t) list.push_back((uint32_t)t);
++        }
++    }
++
++    SOutlineList fast = {};
++    SOutlineList *out = (mode == 2) ? &fast : sol;
++    std::set<std::pair<STriangle *, STriangle *>> edgeTris;
++    for(size_t t = 0; t < tris.size(); t++) {
++        STriangle *tr = tris[t];
++        for(int j = 0; j < 3; j++) {
++            Vector a = tr->vertices[j];
++            Vector b = tr->vertices[(j + 1) % 3];
++
++            // The triangles with this edge the other way round.
++            uint64_t key = ((uint64_t)ids[t * 3 + (j + 1) % 3] << 32) | ids[t * 3 + j];
++            auto it = edgesFrom.find(key);
++            if(it == edgesFrom.end()) continue;
++            int count = 0;
++            STriangle *mate = NULL;
++            // A triangle with two corners at one point has an edge and its
++            // reverse, and is its own mate there, as the tree finds it.
++            for(uint32_t m : it->second) {
++                count++;
++                mate = tris[m];
++            }
++            if(mode == 2 && getenv("SOLVESPACE_OUTLINEDEBUG")) {
++                SKdNode::EdgeOnInfo info = {};
++                static int dcnt = 900000000;
++                FindEdgeOn(a, b, dcnt++, false, &info);
++                if(info.count != count) {
++                    fprintf(stderr, "edge %d.%d (%g %g %g)-(%g %g %g): tree %d, hash %d (ids %u %u)\n", (int)t, j,
++                            a.x, a.y, a.z, b.x, b.y, b.z, info.count, count, ids[t*3+j], ids[t*3+(j+1)%3]);
++                }
++            }
++            if(count != 1) continue;
++            if(CheckAndAddTrianglePair(&edgeTris, tr, mate))
++                continue;
++
++            int ai = a.Equals(mate->a) ? 0 : (a.Equals(mate->b) ? 1 : 2);
++            int bi = b.Equals(mate->a) ? 0 : (b.Equals(mate->b) ? 1 : 2);
++
++            int tag = 0;
++            switch(edgeKind) {
++                case EdgeKind::EMPHASIZED:
++                    if(tr->meta.face != mate->meta.face) {
++                        tag = 1;
++                    }
++                    break;
++
++                case EdgeKind::SHARP: {
++                        Vector na0 = tr->normals[j].WithMagnitude(1.0);
++                        Vector nb0 = tr->normals[(j + 1) % 3].WithMagnitude(1.0);
++                        Vector na1 = mate->normals[ai].WithMagnitude(1.0);
++                        Vector nb1 = mate->normals[bi].WithMagnitude(1.0);
++                        if(!((na0.Equals(na1) && nb0.Equals(nb1)) ||
++                             (na0.Equals(nb1) && nb0.Equals(na1)))) {
++                            tag = 1;
++                        }
++                    }
++                    break;
++
++                default:
++                    ssassert(false, "Unexpected edge kind");
++            }
++
++            Vector nl = tr->Normal().WithMagnitude(1.0);
++            Vector nr = mate->Normal().WithMagnitude(1.0);
++
++            if(tag == 0 && nl.Equals(nr)) continue;
++            out->AddEdge(a, b, nl, nr, tag);
++        }
++    }
++
++    if(mode == 2) {
++        MakeOutlinesIntoSlow(sol, edgeKind);
++        size_t differ = 0;
++        size_t n = std::min(sol->l.n, fast.l.n);
++        for(size_t i = 0; i < n; i++) {
++            const SOutline &x = sol->l[i], &y = fast.l[i];
++            if(!(x.a.EqualsExactly(y.a) && x.b.EqualsExactly(y.b) &&
++                 x.nl.EqualsExactly(y.nl) && x.nr.EqualsExactly(y.nr) && x.tag == y.tag)) {
++                differ++;
++            }
++        }
++        fprintf(stderr, "outline check: %d triangles, %d edges by the tree, %d by the hash, %d differ\n",
++                (int)tris.size(), (int)sol->l.n, (int)fast.l.n, (int)differ);
++        fast.Clear();
++    }
++}
++#endif
++
+ bool SOutline::IsVisible(Vector projDir) const {
+     double ldot = nl.Dot(projDir);
+     double rdot = nr.Dot(projDir);
 diff --git a/src/platform/gui.cpp b/src/platform/gui.cpp
 index 0c9637f..5ccd520 100644
 --- a/src/platform/gui.cpp
@@ -574,8 +1305,142 @@ index 6e3bb8a..b899367 100644
 +
  }
  }
+diff --git a/src/polygon.h b/src/polygon.h
+index 4668421..ffa00a6 100644
+--- a/src/polygon.h
++++ b/src/polygon.h
+@@ -366,6 +366,7 @@ public:
+     void MakeCertainEdgesInto(SEdgeList *sel, EdgeKind how, bool coplanarIsInter,
+                               bool *inter, bool *leaky, int auxA = 0) const;
+     void MakeOutlinesInto(SOutlineList *sel, EdgeKind tagKind) const;
++    void MakeOutlinesIntoSlow(SOutlineList *sel, EdgeKind tagKind) const;
+ 
+     void OcclusionTestLine(SEdge orig, SEdgeList *sel, int cnt) const;
+     void SplitLinesAgainstTriangle(SEdgeList *sel, STriangle *tr) const;
+diff --git a/src/polyline.cpp b/src/polyline.cpp
+index 0b7e2e9..2385b7b 100644
+--- a/src/polyline.cpp
++++ b/src/polyline.cpp
+@@ -63,8 +63,13 @@ PolylineBuilder::Vertex *PolylineBuilder::Edge::GetOtherVertex(PolylineBuilder::
+ }
+ 
+ size_t PolylineBuilder::VertexPairHash::operator()(const std::pair<Vertex *, Vertex *> &v) const {
+-    return ((uintptr_t)v.first / sizeof(Vertex)) ^
+-           ((uintptr_t)v.second / sizeof(Vertex));
++    // The two addresses are mixed, not just exclusive-ored: vertices made one
++    // after another have nearby addresses, and an exclusive-or of two of them
++    // gave a few small numbers, so a big mesh's edges all fell in a few
++    // buckets and adding them took time growing as the square of their number.
++    uint64_t h = (uint64_t)((uintptr_t)v.first / sizeof(Vertex)) * 0x9E3779B97F4A7C15ull;
++    h ^= (uint64_t)((uintptr_t)v.second / sizeof(Vertex)) + 0x7F4A7C159E3779B9ull + (h << 6) + (h >> 2);
++    return (size_t)(h ^ (h >> 32));
+ }
+ 
+ bool PolylineBuilder::Edge::GetStartAndNext(PolylineBuilder::Vertex **start,
+diff --git a/src/render/gl3shader.cpp b/src/render/gl3shader.cpp
+index 7c4552e..46246b6 100644
+--- a/src/render/gl3shader.cpp
++++ b/src/render/gl3shader.cpp
+@@ -643,6 +643,11 @@ void EdgeRenderer::SetStroke(const Canvas::Stroke &stroke, double pixel) {
+ // Outline rendering
+ //-----------------------------------------------------------------------------
+ 
++#if defined(__riscos__)
++// Lists with at least this many outlines keep a copy for choosing on the CPU.
++static const int CPU_OUTLINES_FROM = 2000;
++#endif
++
+ void OutlineRenderer::Init(const StippleAtlas *a) {
+     atlas = a;
+     shader.Init(
+@@ -659,6 +664,10 @@ void OutlineRenderer::Init(const StippleAtlas *a) {
+ 
+ void OutlineRenderer::Clear() {
+     shader.Clear();
++#if defined(__riscos__)
++    if(chosenBuffer != 0) glDeleteBuffers(1, &chosenBuffer);
++    chosenBuffer = 0;
++#endif
+ }
+ 
+ OutlineRenderer::Handle OutlineRenderer::Add(const SOutlineList &outlines, bool dynamic) {
+@@ -771,6 +780,18 @@ OutlineRenderer::Handle OutlineRenderer::Add(const SOutlineList &outlines, bool
+         }
+     }
+     handle.size = curIndex;
++#if defined(__riscos__)
++    if(!dynamic && outlines.l.n >= CPU_OUTLINES_FROM) {
++        handle.cpu = std::make_shared<std::vector<CpuOutline>>(outlines.l.n);
++        for(int i = 0; i < outlines.l.n; i++) {
++            const SOutline &o = outlines.l[i];
++            CpuOutline &c = (*handle.cpu)[i];
++            c.nl[0] = (float)o.nl.x; c.nl[1] = (float)o.nl.y; c.nl[2] = (float)o.nl.z;
++            c.nr[0] = (float)o.nr.x; c.nr[1] = (float)o.nr.y; c.nr[2] = (float)o.nr.z;
++            c.tag = (float)o.tag > 0.5f;
++        }
++    }
++#endif
+     GLenum mode = dynamic ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW;
+     glBufferData(GL_ARRAY_BUFFER, curVertex * sizeof(OutlineVertex), vertices, mode);
+     glBufferData(GL_ELEMENT_ARRAY_BUFFER, curIndex * sizeof(uint32_t), indices, mode);
+@@ -815,6 +836,42 @@ void OutlineRenderer::Draw(const OutlineRenderer::Handle &handle, Canvas::DrawOu
+                           (void *)offsetof(OutlineVertex, nol));
+     glVertexAttribPointer(ATTRIB_NOR, 3, GL_FLOAT, GL_FALSE, sizeof(OutlineVertex),
+                           (void *)offsetof(OutlineVertex, nor));
++#if defined(__riscos__)
++    if(handle.cpu && renderChooseOutlines) {
++        // The shader's own test, made here: an outline that doesn't show is
++        // drawn with no width, so leaving it out changes no pixel, and in
++        // software the shader's run for every corner of every outline was
++        // most of the frame's time.
++        const float *dir = viewDir;
++        chosen.clear();
++        const std::vector<CpuOutline> &cpu = *handle.cpu;
++        for(size_t i = 0; i < cpu.size(); i++) {
++            const CpuOutline &c = cpu[i];
++            float ldot = c.nl[0] * dir[0] + c.nl[1] * dir[1] + c.nl[2] * dir[2];
++            float rdot = c.nr[0] * dir[0] + c.nr[1] * dir[1] + c.nr[2] * dir[2];
++            bool isOutline = (ldot > -1e-6f) == (rdot < 1e-6f) ||
++                             (rdot > -1e-6f) == (ldot < 1e-6f);
++            bool visible =
++                (mode == Canvas::DrawOutlinesAs::CONTOUR_ONLY && isOutline) ||
++                (mode == Canvas::DrawOutlinesAs::EMPHASIZED_AND_CONTOUR && (isOutline || c.tag)) ||
++                (mode == Canvas::DrawOutlinesAs::EMPHASIZED_WITHOUT_CONTOUR && c.tag && !isOutline);
++            if(!visible) continue;
++            // The 18 indices Add made for outline i, its 8 corners from 8 i.
++            uint32_t v = (uint32_t)i * 8;
++            const uint32_t pattern[18] = { 0, 1, 2, 1, 2, 3, 2, 3, 4, 2, 4, 5, 4, 5, 6, 5, 6, 7 };
++            for(uint32_t k : pattern) chosen.push_back(v + k);
++        }
++        if(chosen.empty()) {
++            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
++        } else {
++            if(chosenBuffer == 0) glGenBuffers(1, &chosenBuffer);
++            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, chosenBuffer);
++            glBufferData(GL_ELEMENT_ARRAY_BUFFER, chosen.size() * sizeof(uint32_t),
++                         chosen.data(), GL_STREAM_DRAW);
++            glDrawElements(GL_TRIANGLES, (GLsizei)chosen.size(), GL_UNSIGNED_INT, NULL);
++        }
++    } else
++#endif
+     glDrawElements(GL_TRIANGLES, handle.size, GL_UNSIGNED_INT, NULL);
+ 
+     glDisableVertexAttribArray(ATTRIB_POS);
+@@ -836,6 +893,12 @@ void OutlineRenderer::Draw(const SOutlineList &outlines, Canvas::DrawOutlinesAs
+ 
+ void OutlineRenderer::SetModelview(const double *matrix) {
+     shader.SetUniformMatrix("modelview", matrix);
++#if defined(__riscos__)
++    // vec3(modelview[0].z, modelview[1].z, modelview[2].z), as the shader has it.
++    viewDir[0] = (float)matrix[2];
++    viewDir[1] = (float)matrix[6];
++    viewDir[2] = (float)matrix[10];
++#endif
+ }
+ 
+ void OutlineRenderer::SetProjection(const double *matrix) {
 diff --git a/src/render/gl3shader.h b/src/render/gl3shader.h
-index 19f7312..8a38a79 100644
+index 19f7312..736f3d0 100644
 --- a/src/render/gl3shader.h
 +++ b/src/render/gl3shader.h
 @@ -6,7 +6,7 @@
@@ -587,6 +1452,264 @@ index 19f7312..8a38a79 100644
  #   define GL_APICALL /*static linkage*/
  #   define GL_GLEXT_PROTOTYPES
  #   include <GLES2/gl2.h>
+@@ -149,16 +149,34 @@ public:
+         Vector3f    tan;
+     };
+ 
++#if defined(__riscos__)
++    // For a big list, each outline's two normals and its tag are kept here
++    // too, so that a frame drawn in software can choose the outlines that
++    // show (as the shader would) and send only those (see Draw).
++    struct CpuOutline {
++        float       nl[3], nr[3];
++        bool        tag;
++    };
++#endif
++
+     struct Handle {
+         GLuint      vertexBuffer;
+         GLuint      indexBuffer;
+         GLsizei     size;
++#if defined(__riscos__)
++        std::shared_ptr<std::vector<CpuOutline>> cpu;
++#endif
+     };
+ 
+     Shader              shader;
+ 
+     const StippleAtlas *atlas   = NULL;
+     StipplePattern      pattern = StipplePattern::CONTINUOUS;
++#if defined(__riscos__)
++    float               viewDir[3] = { 0, 0, 1 };   // the modelview's third row
++    GLuint              chosenBuffer = 0;           // indices of the chosen outlines
++    std::vector<uint32_t> chosen;
++#endif
+ 
+     void Init(const StippleAtlas *atlas);
+     void Clear();
+@@ -189,16 +207,34 @@ public:
+         Vector3f    nor;
+     };
+ 
++#if defined(__riscos__)
++    // For a big list, each outline's two normals and its tag are kept here
++    // too, so that a frame drawn in software can choose the outlines that
++    // show (as the shader would) and send only those (see Draw).
++    struct CpuOutline {
++        float       nl[3], nr[3];
++        bool        tag;
++    };
++#endif
++
+     struct Handle {
+         GLuint      vertexBuffer;
+         GLuint      indexBuffer;
+         GLsizei     size;
++#if defined(__riscos__)
++        std::shared_ptr<std::vector<CpuOutline>> cpu;
++#endif
+     };
+ 
+     Shader              shader;
+ 
+     const StippleAtlas *atlas   = NULL;
+     StipplePattern      pattern = StipplePattern::CONTINUOUS;
++#if defined(__riscos__)
++    float               viewDir[3] = { 0, 0, 1 };   // the modelview's third row
++    GLuint              chosenBuffer = 0;           // indices of the chosen outlines
++    std::vector<uint32_t> chosen;
++#endif
+ 
+     void Init(const StippleAtlas *atlas);
+     void Clear();
+diff --git a/src/render/render.h b/src/render/render.h
+index 6a4ef62..9017b61 100644
+--- a/src/render/render.h
++++ b/src/render/render.h
+@@ -23,6 +23,21 @@ typedef struct _cairo_surface cairo_surface_t;
+ 
+ namespace SolveSpace {
+ 
++#if defined(__riscos__)
++// Set while the view is being moved on a slow (software) renderer: frames
++// leave out the solid's outlines, which cost most of the time there.
++extern bool renderDraft;
++// Set while a slow renderer draws: big outline lists are sent with only the
++// outlines that show, chosen on the CPU (gl3shader.cpp).
++extern bool renderChooseOutlines;
++// Set when frames are slow: big meshes get a rougher copy for quick frames
++// when they are sent (rendergl3.cpp). renderDraftMissing is set when a big
++// mesh was sent without one.
++extern bool renderMakeDrafts;
++extern bool renderDraftMissing;
++#endif
++
++
+ //-----------------------------------------------------------------------------
+ // Interfaces common for all renderers
+ //-----------------------------------------------------------------------------
+diff --git a/src/render/rendergl3.cpp b/src/render/rendergl3.cpp
+index 4816496..901d34e 100644
+--- a/src/render/rendergl3.cpp
++++ b/src/render/rendergl3.cpp
+@@ -4,6 +4,7 @@
+ // Copyright 2016 Aleksey Egorov
+ //-----------------------------------------------------------------------------
+ #include "solvespace.h"
++#include <unordered_map>
+ #include "gl3shader.h"
+ 
+ namespace SolveSpace {
+@@ -732,6 +733,67 @@ public:
+     virtual void Remove(OpenGl3Renderer *renderer) = 0;
+ };
+ 
++#if defined(__riscos__)
++bool renderDraft = false;
++bool renderChooseOutlines = false;
++bool renderMakeDrafts = false;
++bool renderDraftMissing = false;
++
++// Meshes with more triangles than this get a rougher copy for quick frames.
++static const int DRAFT_MESH_TRIANGLES = 40000;
++
++// The rough copy: the mesh's corners are gathered into cubes (vertex
++// clustering), each cube's corners moved to their middle, and the triangles
++// left with three corners in different cubes kept. The cubes are made bigger
++// until no more than DRAFT_MESH_TRIANGLES are left.
++static void MakeDraftMesh(const SMesh &m, SMesh *rough) {
++    BBox box = BBox::From(m.l[0].a, m.l[0].a);
++    for(const STriangle &t : m.l) {
++        box.Include(t.a);
++        box.Include(t.b);
++        box.Include(t.c);
++    }
++    double diagonal = box.maxp.Minus(box.minp).Magnitude();
++    if(diagonal <= 0) return;
++
++    // About half as many cubes as the triangles wanted, each the size of a
++    // square of the surface's area shared among them.
++    double area = 0;
++    for(const STriangle &t : m.l) area += t.b.Minus(t.a).Cross(t.c.Minus(t.a)).Magnitude() / 2;
++    struct Cell { Vector sum; int n; };
++    double size = std::max(sqrt(area / (DRAFT_MESH_TRIANGLES / 2.0)), diagonal / 2000.0);
++    for(int attempt = 0; attempt < 12; attempt++, size *= 1.4) {
++        std::unordered_map<uint64_t, Cell> cells;
++        auto keyOf = [&](const Vector &p) {
++            uint64_t x = (uint64_t)(int64_t)floor((p.x - box.minp.x) / size) & 0x1FFFFF,
++                     y = (uint64_t)(int64_t)floor((p.y - box.minp.y) / size) & 0x1FFFFF,
++                     z = (uint64_t)(int64_t)floor((p.z - box.minp.z) / size) & 0x1FFFFF;
++            return (x << 42) | (y << 21) | z;
++        };
++        for(const STriangle &t : m.l) {
++            for(const Vector &p : { t.a, t.b, t.c }) {
++                Cell &c = cells[keyOf(p)];
++                c.sum = c.sum.Plus(p);
++                c.n++;
++            }
++        }
++        rough->Clear();
++        for(const STriangle &t : m.l) {
++            uint64_t ka = keyOf(t.a), kb = keyOf(t.b), kc = keyOf(t.c);
++            if(ka == kb || kb == kc || kc == ka) continue;
++            STriangle tr = {};
++            const Cell &ca = cells[ka], &cb = cells[kb], &cc = cells[kc];
++            tr.a = ca.sum.ScaledBy(1.0 / ca.n);
++            tr.b = cb.sum.ScaledBy(1.0 / cb.n);
++            tr.c = cc.sum.ScaledBy(1.0 / cc.n);
++            tr.meta = t.meta;
++            rough->AddTriangle(&tr);
++        }
++        if(rough->l.n <= DRAFT_MESH_TRIANGLES) break;
++    }
++}
++#endif
++
+ class EdgeDrawCall final : public DrawCall {
+ public:
+     // Key
+@@ -783,6 +845,11 @@ public:
+     }
+ 
+     void Draw(OpenGl3Renderer *renderer) override {
++#if defined(__riscos__)
++        // A quick frame while the view moves: a solid's outlines cost most
++        // of the time of a frame drawn in software (see guiriscos.cpp).
++        if(renderDraft) return;
++#endif
+         ssglDepthRange(stroke.layer, stroke.zIndex);
+         renderer->outlineRenderer.SetStroke(stroke, 1.0 / renderer->camera.scale);
+         renderer->outlineRenderer.Draw(handle, drawAs);
+@@ -867,6 +934,11 @@ public:
+     Canvas::Fill            fillBack;
+     bool                    hasFillBack;
+     bool                    isShaded;
++#if defined(__riscos__)
++    // A rougher copy of a big mesh, for quick frames (renderDraft).
++    MeshRenderer::Handle    draftHandle = {};
++    bool                    hasDraft = false;
++#endif
+ 
+     Canvas::Layer GetLayer() const override { return fillFront.layer; }
+     int GetZIndex() const override { return fillFront.zIndex; }
+@@ -877,6 +949,22 @@ public:
+         MeshDrawCall *dc = new MeshDrawCall();
+         dc->fillFront       = *fillFront;
+         dc->handle          = renderer->meshRenderer.Add(m);
++#if defined(__riscos__)
++        if(m.l.n > DRAFT_MESH_TRIANGLES && !renderMakeDrafts) {
++            renderDraftMissing = true;
++        } else if(m.l.n > DRAFT_MESH_TRIANGLES) {
++            SMesh rough = {};
++            struct timespec d0, d1;
++            clock_gettime(CLOCK_MONOTONIC, &d0);
++            MakeDraftMesh(m, &rough);
++            clock_gettime(CLOCK_MONOTONIC, &d1);
++            if(getenv("SOLVESPACE_FRAMETIME")) fprintf(stderr, "draft mesh: %d -> %d triangles, %.1f ms\n", m.l.n, rough.l.n,
++                (d1.tv_sec - d0.tv_sec) * 1000.0 + (d1.tv_nsec - d0.tv_nsec) / 1e6);
++            dc->draftHandle = renderer->meshRenderer.Add(rough);
++            dc->hasDraft    = true;
++            rough.Clear();
++        }
++#endif
+         dc->fillBack        = *fillBack;
+         dc->isShaded        = isShaded;
+         dc->hasFillBack     = (fillBack != NULL);
+@@ -898,11 +986,24 @@ public:
+         } else {
+             renderer->meshRenderer.UseFilled(fill);
+         }
++#if defined(__riscos__)
++        if(renderDraft && hasDraft) {
++            renderer->meshRenderer.Draw(draftHandle, /*useColors=*/fill.color.IsEmpty(), fill.color);
++            return;
++        }
++#endif
+         renderer->meshRenderer.Draw(handle, /*useColors=*/fill.color.IsEmpty(), fill.color);
+     }
+ 
+     void Draw(OpenGl3Renderer *renderer) override {
+         glEnable(GL_CULL_FACE);
++#if defined(__riscos__)
++        // The rough copy has inside faces showing where its corners were
++        // pulled together: colour them as the outside, not as back faces.
++        if(renderDraft && hasDraft && hasFillBack) {
++            DrawFace(renderer, GL_BACK, fillFront);
++        } else
++#endif
+         if(hasFillBack)
+             DrawFace(renderer, GL_BACK, fillBack);
+         DrawFace(renderer, GL_FRONT, fillFront);
+@@ -911,6 +1012,9 @@ public:
+ 
+     void Remove(OpenGl3Renderer *renderer) override {
+         renderer->meshRenderer.Remove(handle);
++#if defined(__riscos__)
++        if(hasDraft) renderer->meshRenderer.Remove(draftHandle);
++#endif
+     }
+ };
+ 
 diff --git a/src/sketch.h b/src/sketch.h
 index 5876867..3e9da24 100644
 --- a/src/sketch.h
@@ -618,10 +1741,32 @@ index 5876867..3e9da24 100644
      EntityMap remap;
  
 diff --git a/src/solvespace.cpp b/src/solvespace.cpp
-index 494a172..32c045f 100644
+index 494a172..f3f86d5 100644
 --- a/src/solvespace.cpp
 +++ b/src/solvespace.cpp
-@@ -830,6 +830,25 @@ void SolveSpaceUI::MenuFile(Command id) {
+@@ -87,6 +87,10 @@ void SolveSpaceUI::Init() {
+     cameraNav = settings->ThawBool("CameraNav", false);
+     // Use turntable mouse navigation
+     turntableNav = settings->ThawBool("TurntableNav", false);
++#if defined(__riscos__)
++    quickDrawing = settings->ThawBool("QuickDrawing", true);
++    compatibilityMode = settings->ThawBool("CompatibilityMode", false);
++#endif
+     // Immediately edit dimension
+     immediatelyEditDimension = settings->ThawBool("ImmediatelyEditDimension", true);
+     // Check that contours are closed and not self-intersecting
+@@ -293,6 +297,10 @@ void SolveSpaceUI::Exit() {
+     settings->FreezeBool("CameraNav", cameraNav);
+     // Use turntable mouse navigation
+     settings->FreezeBool("TurntableNav", turntableNav);
++#if defined(__riscos__)
++    settings->FreezeBool("QuickDrawing", quickDrawing);
++    settings->FreezeBool("CompatibilityMode", compatibilityMode);
++#endif
+     // Immediately edit dimensions
+     settings->FreezeBool("ImmediatelyEditDimension", immediatelyEditDimension);
+     // Enable automatic constrains for lines
+@@ -830,6 +838,25 @@ void SolveSpaceUI::MenuFile(Command id) {
              break;
          }
  
@@ -647,7 +1792,7 @@ index 494a172..32c045f 100644
          case Command::EXPORT_SURFACES: {
              Platform::FileDialogRef dialog = Platform::CreateSaveFileDialog(SS.GW.window);
              dialog->AddFilters(Platform::SurfaceFileFilters);
-@@ -858,9 +877,11 @@ void SolveSpaceUI::MenuFile(Command id) {
+@@ -858,9 +885,11 @@ void SolveSpaceUI::MenuFile(Command id) {
                  ImportDxf(importFile);
              } else if(importFile.HasExtension("dwg")) {
                  ImportDwg(importFile);
@@ -661,10 +1806,36 @@ index 494a172..32c045f 100644
              }
  
 diff --git a/src/solvespace.h b/src/solvespace.h
-index b91f81b..6e07070 100644
+index b91f81b..2b6dfaa 100644
 --- a/src/solvespace.h
 +++ b/src/solvespace.h
-@@ -887,8 +887,25 @@ public:
+@@ -595,6 +595,14 @@ public:
+     bool     checkClosedContour;
+     bool     cameraNav;
+     bool     turntableNav;
++#if defined(__riscos__)
++    // Quick frames while the view moves or something is dragged, when frames
++    // are slow to draw (guiriscos.cpp); off: every frame drawn in full.
++    bool     quickDrawing;
++    // Saving also writes a copy for SolveSpace on other systems, with each
++    // linked STEP part or FreeCAD shape as an STL file (file.cpp).
++    bool     compatibilityMode;
++#endif
+     bool     immediatelyEditDimension;
+     bool     automaticLineConstraints;
+     bool     showToolbar;
+@@ -698,6 +706,10 @@ public:
+     void ClearExisting();
+     void NewFile();
+     bool SaveToFile(const Platform::Path &filename);
++#if defined(__riscos__)
++    bool savingCompatibleCopy = false;
++    void SaveCompatibleCopy(const Platform::Path &filename);
++#endif
+     bool LoadAutosaveFor(const Platform::Path &filename);
+     std::function<void(const Platform::Path &filename, bool is_saveAs, bool is_autosave)> OnSaveFinished;
+     // Read a .slvs file into the sketch, and its saved entities, if wanted,
+@@ -887,8 +899,26 @@ public:
  
  void ImportDxf(const Platform::Path &file);
  void ImportDwg(const Platform::Path &file);
@@ -686,6 +1857,7 @@ index b91f81b..6e07070 100644
 +bool StepShellIsClosed(SShell *shell);
 +bool StepMeshIsClosed(SMesh *mesh);
 +SMesh *StepConverterMesh(const Platform::Path &filename);
++bool IsTextStl(const Platform::Path &filename);
 +int StepSelfCheck(const char *convertedPath);
  
  extern SolveSpaceUI SS;
@@ -2856,7 +4028,7 @@ index f394e2e..f7db1cf 100644
      }
      Printf(false, "");
 diff --git a/src/ui.h b/src/ui.h
-index fc7985e..d6c97f3 100644
+index fc7985e..9ee0461 100644
 --- a/src/ui.h
 +++ b/src/ui.h
 @@ -89,6 +89,7 @@ enum class Command : uint32_t {
@@ -2886,3 +4058,14 @@ index fc7985e..d6c97f3 100644
      void ShowPasteTransformed();
      void ShowEditView();
      void ShowTangentArc();
+@@ -497,6 +501,10 @@ public:
+     static void ScreenChangeCheckClosedContour(int link, uint32_t v);
+     static void ScreenChangeCameraNav(int link, uint32_t v);
+     static void ScreenChangeTurntableNav(int link, uint32_t v);
++#if defined(__riscos__)
++    static void ScreenChangeQuickDrawing(int link, uint32_t v);
++    static void ScreenChangeCompatibilityMode(int link, uint32_t v);
++#endif
+     static void ScreenChangeImmediatelyEditDimension(int link, uint32_t v);
+     static void ScreenChangeAutomaticLineConstraints(int link, uint32_t v);
+     static void ScreenChangePwlCurves(int link, uint32_t v);
