@@ -6,14 +6,15 @@ with [riscos-crossdev](https://github.com/adyoull/riscos-crossdev) and drawn
 with OpenGL ES 2 through [riscos-mesa](https://github.com/adyoull/riscos-mesa).
 RISC3D decides at run time whether that is the GPU or software.
 
-**State: test build 8 (12 Dec 2026). It runs on a Raspberry Pi 4 under RISC OS
+**State: test build 9 (22 Dec 2026). It runs on a Raspberry Pi 4 under RISC OS
 5 with RISC3D's V3DRender driver (the GPU) or in software, and on RISC OS on
 Linux:** drawing, the menus, shortcuts, the message and save boxes, saving a
 /slvs file and exporting an STL were all checked there, driven remotely. See
-"Tested on the Pi" below. New in test 8: much faster drawing of big meshes
-in software, text STL files, inside-out STLs turned round, and a
-compatibility mode for SolveSpace on other systems (see "Test 8" at the
-end). Test 7 added FreeCAD documents (`/FCStd`).
+"Tested on the Pi" below. New in test 9: the solid modelling uses MWC's
+worker cores when MWC is loaded, and the build uses UnixLib 5.0.3.16 (see
+"Test 9" at the end). Test 8 made big meshes much faster in software, and
+added text STL files and a compatibility mode for SolveSpace on other
+systems.
 
 ## User guide
 
@@ -52,7 +53,7 @@ On a Raspberry Pi 4 (RISC OS 5, RISC3D with V3DRender):
 
 ## Building
 
-    . $RCD_DIR/env.sh                 # riscos-crossdev v1.15, devkit 20.3.5-24
+    . $RCD_DIR/env.sh                 # riscos-crossdev v1.18, devkit 20.3.5-24
     ./build.sh                        # -> dist/SolveSpace-<VERSION>.zip
 
 It needs Eigen 3's headers (`EIGEN_DIR`, default `/usr/include/eigen3`).
@@ -561,4 +562,68 @@ library parts' copies open; 12 have the same volume, three are within
   which SolveSpace 3.1 opened); an inside-out STL turned round. The
   pictures in the release notes are from there.
 - Text STL files have been read on RISC OS on Linux, not yet on the Pi.
+
+## Test 9: other cores (MWC), UnixLib 5.0.3.16 (22 Dec 2026)
+
+Built with riscos-crossdev v1.18 (UnixLib 5.0.3.16), and StepConv relinked
+with it. It still needs !SharedLibs and !MesaLibs 20.3.5-24 or later. Every
+change is under `__riscos__` (or in the port's own files).
+
+### Other cores (MWC)
+
+SolveSpace's own parallel loops (OpenMP: cutting and joining solids,
+finding where surfaces meet, turning surfaces into triangles) are switched
+on (`ENABLE_OPENMP`, `OPENMP=ON` in build.sh). riscos-crossdev's libgomp
+runs the loops' threads on MWC's worker cores, and counts them with
+MWC_Info: without MWC there is one thread, so SolveSpace runs on core 0 as
+before. `*Set SolveSpace$MWC 0` keeps it on core 0 with MWC loaded.
+
+- **The same result with any number of threads.** Upstream's loops added
+  curves and triangles in the order the threads finished, and an
+  intersection curve follows the line of an identical one found earlier, so
+  the result could change from run to run (a plate wheel's tooth came out
+  310.505 to 310.801 mm³). Now the loops work in parallel but add their
+  results in order; intersection curves are found in parallel, recorded
+  with their lines worked out from scratch, and added afterwards in the
+  single-threaded order (`SDeferredCurve`, `FinishExactIntersectionCurve`).
+- **The temporary arena** (the port's replacement for mimalloc) has one
+  arena per thread; `FreeAllTemporary` frees them all.
+- **Only loops worth it run in parallel** (`SParallelGate`). Starting the
+  worker cores' threads costs a few milliseconds, and most loops are over
+  a handful of small surfaces. Each loop learns how long an item takes, and
+  runs in parallel when it expects to take 5 ms or more on one core
+  (`SolveSpace$MWCMin`, in ms, changes that). The step-and-repeat copies
+  stay on core 0.
+- **StepConv** asks for MWC too (`pthread_mwc_default_np`) and lets
+  OpenCASCADE mesh faces in parallel; `SolveSpace$MWC 0` keeps it on core
+  0. Its output is the same either way.
+
+Checked on Linux: all 17 FreeCAD library parts give the same groups and
+volumes with 4 threads, 1 thread and OpenMP left out.
+
+On a Pi 4 with MWC 1.18 (3 worker cores), timed from an Obey file:
+
+| | Core 0 only (`SolveSpace$MWC 0`) | With the workers |
+|---|---|---|
+| The grip (FreeCAD, 20 groups) | 47 s | 39–40 s |
+| PartDesignExample (21 groups) | 52 s | 51 s |
+| StepConv: sprocket, NEMA 17 | 13 s, 3 s (the 1.17 build) | 13–14 s, 3 s |
+
+Both parts' groups and volumes were the same both ways. With every loop
+in parallel (no 5 ms limit, an earlier build), the grip took 37 s but
+PartDesignExample 72 s.
+
+### UnixLib 5.0.3.16
+
+An earlier build of this test with UnixLib 5.0.3.15 (crossdev 1.17)
+sometimes failed to convert the grip's FreeCAD shapes on the Pi ("Couldn't
+use the STEP file"). With 5.0.3.16, which fixes 5.0.3.15's loss of a
+thread's registers after a fault handler, four runs converted them all.
+
+### Tested on the Pi (22 Dec)
+- The timings above, with this release's program and StepConv.
+- Started from the Filer, quit from the icon bar menu.
+- Core 0 alone with `SolveSpace$MWC 0`. Without MWC, libgomp counts one
+  core and SolveSpace runs on core 0 as before (MWC's rule: nothing needs
+  MWC).
 

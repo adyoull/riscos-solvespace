@@ -45,11 +45,15 @@ fi
 # MIXED=1 (the default): a "mixed" program, which loads OpenGL from
 # !MesaLibs (riscos-crossdev's docs/MIXED.md). MIXED=0: everything linked in.
 MIXED=${MIXED:-1}; export MIXED
+# OpenMP: the Boolean and mesh loops run in parallel, on MWC's worker cores
+# when MWC is loaded (riscos-crossdev 1.15 or later has libgomp). OPENMP=OFF
+# builds without.
+OPENMP=${OPENMP:-ON}
 B=$WORK/build-riscos$([ "$MIXED" = 1 ] && echo -mixed)
 configure() {
     cmake -S "$S" -B "$B" -G Ninja \
         -DCMAKE_TOOLCHAIN_FILE="$RCD_DIR/cmake/riscos.cmake" -DCMAKE_BUILD_TYPE=Release \
-        -DENABLE_CLI=OFF -DENABLE_TESTS=OFF -DENABLE_OPENMP=OFF \
+        -DENABLE_CLI=OFF -DENABLE_TESTS=OFF -DENABLE_OPENMP="$OPENMP" \
         -DEIGEN3_INCLUDE_DIRS="$EIGEN_DIR" -DGIT_COMMIT_HASH="$SOLVESPACE_COMMIT" "$@"
 }
 if [ ! -f "$B/build.ninja" ]; then

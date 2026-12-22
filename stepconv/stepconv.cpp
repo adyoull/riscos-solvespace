@@ -40,6 +40,10 @@
 #include <GProp_GProps.hxx>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <OSD_Parallel.hxx>
+#if defined(__riscos__)
+#include <pthread.h>
+#endif
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Builder.hxx>
@@ -247,11 +251,16 @@ static void ReadColours(STEPControl_Reader &reader, ColourMap *map) {
     }
 }
 
+// Faces are meshed in parallel when there is more than one core to do it
+// on (set in main).
+static bool parallelMesh = false;
+
 // The mesh, with every triangle's corners anticlockwise seen from outside.
 static void MeshOf(const TopoDS_Shape &shape, double chord, double angle,
                    const ColourMap &colours, std::vector<Triangle> *tris)
 {
-    BRepMesh_IncrementalMesh mesher(shape, chord, Standard_False, angle, Standard_False);
+    BRepMesh_IncrementalMesh mesher(shape, chord, Standard_False, angle,
+                                    parallelMesh ? Standard_True : Standard_False);
     for(TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
         TopoDS_Face face = TopoDS::Face(ex.Current());
         TopLoc_Location loc;
@@ -971,6 +980,19 @@ int main(int argc, char **argv) {
         return 2;
     }
     const char *in = argv[at], *out = argv[at + 1];
+
+#if defined(__riscos__)
+    // MWC: OpenCASCADE's meshing threads may run on the worker cores. UnixLib
+    // ignores the request when MWC isn't loaded, and then reports one core,
+    // so the meshing stays on this thread as before. SolveSpace$MWC set to 0
+    // keeps everything on core 0. This must come before OpenCASCADE first
+    // counts the cores (it remembers the count).
+    {
+        const char *mwc = getenv("SolveSpace$MWC");
+        if(!(mwc && mwc[0] == '0')) pthread_mwc_default_np(1);
+    }
+#endif
+    parallelMesh = OSD_Parallel::NbLogicalProcessors() > 1;
 
     try {
         Progress(1, "reading");

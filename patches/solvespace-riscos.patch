@@ -447,10 +447,23 @@ index 7e80436..c9d41b6 100644
      if(type == Type::TRANSLATE || type == Type::ROTATE) {
          // A step and repeat gets merged against the group's previous group,
 diff --git a/src/groupmesh.cpp b/src/groupmesh.cpp
-index 4498699..95cd8d2 100644
+index 4498699..0105033 100644
 --- a/src/groupmesh.cpp
 +++ b/src/groupmesh.cpp
-@@ -134,6 +134,11 @@ void Group::GenerateForStepAndRepeat(Sketch *sketch, T *steps, T *outs,
+@@ -120,7 +120,12 @@ void Group::GenerateForStepAndRepeat(Sketch *sketch, T *steps, T *outs,
+     std::vector <T> workA(n);
+     workA[0] = {};
+     // first generate a shell/mesh with each transformed copy
++#if defined(__riscos__)
++    // RISC OS port: copies are quick to make, not worth starting the worker
++    // cores for (see SParallelGate).
++#else
+ #pragma omp parallel for
++#endif
+     for(a = a0; a < n; a++) {
+         transd[a] = {};
+         workA[a] = {};
+@@ -134,6 +139,11 @@ void Group::GenerateForStepAndRepeat(Sketch *sketch, T *steps, T *outs,
          } else {
              Vector trans = sketch->VectorFrom(h.param(0), h.param(1), h.param(2));
              double theta = ap * sketch->GetParam(h.param(3))->val;
@@ -462,7 +475,7 @@ index 4498699..95cd8d2 100644
              double c = cos(theta), s = sin(theta);
              Vector axis = sketch->VectorFrom(h.param(4), h.param(5), h.param(6));
              Quaternion q = Quaternion::From(c, s*axis.x, s*axis.y, s*axis.z);
-@@ -207,9 +212,56 @@ void Group::GenerateForBoolean(T *prevs, T *thiss, T *outs, Group::CombineAs how
+@@ -207,9 +217,56 @@ void Group::GenerateForBoolean(T *prevs, T *thiss, T *outs, Group::CombineAs how
          case CombineAs::ASSEMBLE:
              outs->MakeFromAssemblyOf(prevs, thiss);
              break;
@@ -519,7 +532,7 @@ index 4498699..95cd8d2 100644
  bool Group::GenerateShellAndMesh(Sketch *sketch) {
      bool prevBooleanFailed = booleanFailed;
      bool booleanChanged = false;
-@@ -251,6 +303,10 @@ bool Group::GenerateShellAndMesh(Sketch *sketch) {
+@@ -251,6 +308,10 @@ bool Group::GenerateShellAndMesh(Sketch *sketch) {
      } else if(type == Type::EXTRUDE && haveSrc) {
          Group *src = sketch->GetGroup(opA);
          Vector translate = sketch->VectorFrom(h.param(0), h.param(1), h.param(2));
@@ -530,7 +543,7 @@ index 4498699..95cd8d2 100644
  
          Vector tbot, ttop;
          if(subtype == Subtype::ONE_SIDED || subtype == Subtype::ONE_SKEWED) {
-@@ -417,18 +473,88 @@ bool Group::GenerateShellAndMesh(Sketch *sketch) {
+@@ -417,18 +478,88 @@ bool Group::GenerateShellAndMesh(Sketch *sketch) {
          // screen for this group, so say if that has changed.
          booleanFailed = runningShell.booleanFailed;
          booleanChanged = (booleanFailed != prevBooleanFailed);
@@ -619,7 +632,7 @@ index 4498699..95cd8d2 100644
          GenerateForBoolean<SMesh>(&prevm, &thism, &outm, srcg->meshCombine);
  
          // Remove degenerate triangles; if we don't, they'll get split in SnapToMesh
-@@ -445,6 +571,12 @@ bool Group::GenerateShellAndMesh(Sketch *sketch) {
+@@ -445,6 +576,12 @@ bool Group::GenerateShellAndMesh(Sketch *sketch) {
              runningMesh.MakeFromCopyOf(&outm);
          }
  
@@ -1222,7 +1235,7 @@ index a57ff5e..6ed6163 100644
  
  #    if defined(__linux__)
 diff --git a/src/platform/platformbase.cpp b/src/platform/platformbase.cpp
-index 6e3bb8a..b899367 100644
+index 6e3bb8a..57eaf1d 100644
 --- a/src/platform/platformbase.cpp
 +++ b/src/platform/platformbase.cpp
 @@ -1,7 +1,11 @@
@@ -1237,11 +1250,15 @@ index 6e3bb8a..b899367 100644
  
  #if defined(WIN32)
  #   include <Windows.h>
-@@ -71,6 +75,59 @@ void DebugPrint(const char *fmt, ...) {
+@@ -71,6 +75,91 @@ void DebugPrint(const char *fmt, ...) {
  // Temporary arena.
  //-----------------------------------------------------------------------------
  
 +#if defined(__riscos__)
++
++#if defined(_OPENMP)
++#include <omp.h>
++#endif
 +
 +// RISC OS: mimalloc wants mmap and friends that UnixLib doesn't offer in the
 +// form it needs, so the temporary arena is a list of blocks from malloc, each
@@ -1256,9 +1273,35 @@ index 6e3bb8a..b899367 100644
 +static const size_t ARENA_HEADER = (sizeof(ArenaBlock) + 15) & ~(size_t)15;
 +static const size_t ARENA_BLOCK  = 1024 * 1024;
 +
-+static ArenaBlock *TempArena = NULL;
++// With OpenMP (MWC's worker cores), the parallel loops in the Boolean and
++// mesh code allocate temporaries too: each thread of the team has an arena
++// of its own, so no lock is needed. They are all released together by
++// FreeAllTemporary, which runs on the main thread outside any parallel
++// loop, as the single arena was. Without OpenMP there is one arena.
++#if defined(_OPENMP)
++static const int ARENAS = 64;
++#else
++static const int ARENAS = 1;
++#endif
++static ArenaBlock *TempArenas[ARENAS];
++
++static ArenaBlock *&ThreadArena() {
++#if defined(_OPENMP)
++    // A parallel loop inside another (a step-and-repeat's Booleans) runs as
++    // a team of one on the outer loop's thread: go by the outer thread's
++    // number. Nested teams of more than one thread (off by default) would
++    // share numbers, so they are refused rather than corrupt an arena.
++    int t = omp_get_level() >= 1 ? omp_get_ancestor_thread_num(1) : 0;
++    ssassert(omp_get_active_level() <= 1 && t >= 0 && t < ARENAS,
++             "temporary arena used from an unexpected thread");
++    return TempArenas[t];
++#else
++    return TempArenas[0];
++#endif
++}
 +
 +void *AllocTemporary(size_t size) {
++    ArenaBlock *&TempArena = ThreadArena();
 +    size = (size + 15) & ~(size_t)15;
 +    if(TempArena == NULL || TempArena->size - TempArena->used < size) {
 +        size_t blockSize = size > ARENA_BLOCK - ARENA_HEADER ? size : ARENA_BLOCK - ARENA_HEADER;
@@ -1285,10 +1328,12 @@ index 6e3bb8a..b899367 100644
 +}
 +
 +void FreeAllTemporary() {
-+    while(TempArena != NULL) {
-+        ArenaBlock *next = TempArena->next;
-+        free(TempArena);
-+        TempArena = next;
++    for(int i = 0; i < ARENAS; i++) {
++        while(TempArenas[i] != NULL) {
++            ArenaBlock *next = TempArenas[i]->next;
++            free(TempArenas[i]);
++            TempArenas[i] = next;
++        }
 +    }
 +}
 +
@@ -1297,7 +1342,7 @@ index 6e3bb8a..b899367 100644
  struct MimallocHeap {
      mi_heap_t *heap = NULL;
  
-@@ -97,5 +154,7 @@ void FreeAllTemporary() {
+@@ -97,5 +186,7 @@ void FreeAllTemporary() {
      std::swap(TempArena.heap, temp.heap);
  }
  
@@ -1863,7 +1908,7 @@ index b91f81b..2b6dfaa 100644
  extern SolveSpaceUI SS;
  extern Sketch SK;
 diff --git a/src/srf/boolean.cpp b/src/srf/boolean.cpp
-index 33c1d5a..1cc051c 100644
+index 33c1d5a..352133b 100644
 --- a/src/srf/boolean.cpp
 +++ b/src/srf/boolean.cpp
 @@ -107,6 +107,25 @@ SCurve SCurve::MakeCopySplitAgainst(SShell *agnstA, SShell *agnstB,
@@ -1945,7 +1990,45 @@ index 33c1d5a..1cc051c 100644
                  pi->p = (pi->srf)->PointAt(puv);
              }
              il.RemoveTagged();
-@@ -494,6 +559,93 @@ void SSurface::EdgeNormalsWithinSurface(Point2d auv, Point2d buv,
+@@ -204,6 +269,29 @@ SCurve SCurve::MakeCopySplitAgainst(SShell *agnstA, SShell *agnstB,
+ }
+ 
+ void SShell::CopyCurvesSplitAgainst(bool opA, SShell *agnst, SShell *into) {
++#if defined(__riscos__)
++    // RISC OS port: the copies are split in parallel but added in their
++    // original order, so the curves' IDs, and everything after that depends
++    // on them, are the same with any number of threads.
++    std::vector<SCurve> scns(curve.n);
++    static SParallelGate gate;
++    bool par = gate.Want(curve.n);
++    double started = SParallelGate::Now();
++#pragma omp parallel for schedule(dynamic) if(par)
++    for(int i=0; i<curve.n; i++) {
++        SCurve *sc = &curve[i];
++        scns[i] = sc->MakeCopySplitAgainst(agnst, NULL,
++                                surface.FindById(sc->surfA),
++                                surface.FindById(sc->surfB));
++        scns[i].source = opA ? SCurve::Source::A : SCurve::Source::B;
++    }
++    gate.Learn(curve.n, started, par);
++    for(int i=0; i<curve.n; i++) {
++        hSCurve hsc = into->curve.AddAndAssignId(&scns[i]);
++        // And note the new ID so that we can rewrite the trims appropriately
++        curve[i].newH = hsc;
++    }
++#else
+ #pragma omp parallel for
+     for(int i=0; i<curve.n; i++) {
+         SCurve *sc = &curve[i];
+@@ -218,6 +306,7 @@ void SShell::CopyCurvesSplitAgainst(bool opA, SShell *agnst, SShell *into) {
+             sc->newH = hsc;
+         }
+     }
++#endif
+ }
+ 
+ void SSurface::TrimFromEdgeList(SEdgeList *el, bool asUv) {
+@@ -494,6 +583,93 @@ void SSurface::EdgeNormalsWithinSurface(Point2d auv, Point2d buv,
  // also need a pointer to the shell that contains our own surface, since that
  // contains our original trim curves.
  //-----------------------------------------------------------------------------
@@ -2039,7 +2122,7 @@ index 33c1d5a..1cc051c 100644
  SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
                                         SShell *sha, SShell *shb,
                                         SShell *into,
-@@ -530,6 +682,12 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+@@ -530,6 +706,12 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
      ret.trim.Clear();
      // which means that we can't necessarily use the old BSP...
      SBspUv *origBsp = SBspUv::From(&orig, &ret);
@@ -2052,7 +2135,7 @@ index 33c1d5a..1cc051c 100644
  
      // And now intersect the other shell against us
      SEdgeList inter = {};
-@@ -593,6 +751,116 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+@@ -593,6 +775,116 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
          }
      }
  
@@ -2169,7 +2252,7 @@ index 33c1d5a..1cc051c 100644
      // Record all the points where more than two edges join, which I will call
      // the choosing points. If two edges join at a non-choosing point, then
      // they must either both be kept or both be discarded (since that would
-@@ -620,6 +888,25 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+@@ -620,6 +912,25 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
      // The list of edges to trim our new surface, a combination of edges from
      // our original and intersecting edge lists.
      SEdgeList final = {};
@@ -2195,7 +2278,7 @@ index 33c1d5a..1cc051c 100644
  
      while(!orig.l.IsEmpty()) {
          SEdgeList chain = {};
-@@ -627,7 +914,11 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+@@ -627,7 +938,11 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
  
          // Arbitrarily choose an edge within the chain to classify; they
          // should all be the same, though.
@@ -2207,7 +2290,7 @@ index 33c1d5a..1cc051c 100644
  
          Point2d auv  = (se->a).ProjectXy(),
                  buv  = (se->b).ProjectXy();
-@@ -651,9 +942,30 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+@@ -651,9 +966,30 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
          {
              dbp("MakeCopyTrimAgainst: failed to classify orig edge (I=%d)", I+dbg_index);
          }
@@ -2241,7 +2324,7 @@ index 33c1d5a..1cc051c 100644
          {
              for(se = chain.l.First(); se; se = chain.l.NextAfter(se)) {
                  final.AddEdge(se->a, se->b, se->auxA, se->auxB);
-@@ -667,7 +979,11 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+@@ -667,7 +1003,11 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
          FindChainAvoiding(&inter, &chain, &choosing);
  
          // Any edge in the chain, same as above.
@@ -2253,7 +2336,7 @@ index 33c1d5a..1cc051c 100644
  
          Point2d auv = (se->a).ProjectXy(),
                  buv = (se->b).ProjectXy();
-@@ -684,6 +1000,108 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+@@ -684,6 +1024,108 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
  
          SBspUv::Class c_this = (origBsp) ? origBsp->ClassifyEdge(auv, buv, &ret) : SBspUv::Class::OUTSIDE;
  
@@ -2362,7 +2445,7 @@ index 33c1d5a..1cc051c 100644
          if(c_this == SBspUv::Class::EDGE_PARALLEL) {
              // The intersection edge lies exactly along an edge of our
              // original trim polygon, in the same direction. Whatever trim
-@@ -697,6 +1115,9 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+@@ -697,6 +1139,9 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
              // the trim polygon fails to assemble, which shows as a missing
              // face when several coplanar faces join edge-on-edge across
              // multiple union steps (issue #1452). Discard it instead.
@@ -2372,7 +2455,7 @@ index 33c1d5a..1cc051c 100644
              chain.Clear();
              continue;
          }
-@@ -709,9 +1130,17 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+@@ -709,9 +1154,17 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
          {
              dbp("MakeCopyTrimAgainst: failed to classify inter edge (I=%d)", I+dbg_index);
          }
@@ -2393,7 +2476,7 @@ index 33c1d5a..1cc051c 100644
          {
              for(se = chain.l.First(); se; se = chain.l.NextAfter(se)) {
                  final.AddEdge(se->a, se->b, se->auxA, se->auxB);
-@@ -725,6 +1154,19 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+@@ -725,6 +1178,19 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
      // at an edge, so that both surfaces intersect coincident (and both
      // generate an intersection edge).
      final.CullExtraneousEdges(/*both=*/true);
@@ -2413,7 +2496,7 @@ index 33c1d5a..1cc051c 100644
  
      // Use our reassembled edges to trim the new surface.
      ret.TrimFromEdgeList(&final, /*asUv=*/true);
-@@ -737,6 +1179,35 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+@@ -737,6 +1203,35 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
          into->booleanFailed = true;
          dbp("failed: I=%d, avoid=%d", I+dbg_index, choosing.l.n);
          DEBUGEDGELIST(&final, &ret);
@@ -2449,7 +2532,7 @@ index 33c1d5a..1cc051c 100644
      }
      poly.Clear();
  
-@@ -744,6 +1215,9 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
+@@ -744,17 +1239,30 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
      final.Clear();
      inter.Clear();
      orig.Clear();
@@ -2459,7 +2542,66 @@ index 33c1d5a..1cc051c 100644
      return ret;
  }
  
-@@ -847,11 +1321,444 @@ void SShell::MakeFromAssemblyOf(SShell *a, SShell *b) {
+ void SShell::CopySurfacesTrimAgainst(SShell *sha, SShell *shb, SShell *into, SSurface::CombineAs type) {
+     std::vector <SSurface> ssn(surface.n);
++#if defined(__riscos__)
++    static SParallelGate gate;
++    bool par = gate.Want(surface.n);
++    double started = SParallelGate::Now();
++#pragma omp parallel for schedule(dynamic) if(par)
++#else
+ #pragma omp parallel for
++#endif
+     for (int i = 0; i < surface.n; i++)
+     {
+         SSurface *ss = &surface[i];
+         ssn[i] = ss->MakeCopyTrimAgainst(this, sha, shb, into, type, i);
+     }
++#if defined(__riscos__)
++    gate.Learn(surface.n, started, par);
++#endif
+ 
+     for (int i = 0; i < surface.n; i++)
+     {
+@@ -764,6 +1272,37 @@ void SShell::CopySurfacesTrimAgainst(SShell *sha, SShell *shb, SShell *into, SSu
+ }
+ 
+ void SShell::MakeIntersectionCurvesAgainst(SShell *agnst, SShell *into) {
++#if defined(__riscos__)
++    // RISC OS port: found in parallel, added in order (see SDeferredCurve).
++    // Added straight away, a curve identical to one another thread had just
++    // found would follow its line or not depending on which got there
++    // first (a tooth's volume came out 0.1% different from run to run).
++    std::vector<std::vector<SDeferredCurve>> found(surface.n);
++    static SParallelGate gate;
++    int pairs = surface.n * agnst->surface.n;
++    bool par = gate.Want(pairs);
++    double started = SParallelGate::Now();
++#pragma omp parallel for schedule(dynamic) if(par)
++    for(int i = 0; i < surface.n; i++) {
++        SurfInterDefer = &found[i];
++        for(SSurface &sb : agnst->surface) {
++            surface[i].IntersectAgainst(&sb, this, agnst, into);
++        }
++        SurfInterDefer = NULL;
++    }
++    gate.Learn(pairs, started, par);
++    for(int i = 0; i < surface.n; i++) {
++        for(SDeferredCurve &d : found[i]) {
++            if(d.exact) {
++                surface[i].FinishExactIntersectionCurve(&d.sb, d.srfB, this, agnst, into,
++                                                        &d.split);
++            } else {
++                into->curve.AddAndAssignId(&d.split);
++            }
++        }
++    }
++    return;
++#endif
+ #pragma omp parallel for
+     for(int i = 0; i< surface.n; i++) {
+         SSurface *sa = &surface[i];
+@@ -847,11 +1386,444 @@ void SShell::MakeFromAssemblyOf(SShell *a, SShell *b) {
      RewriteSurfaceHandlesForCurves(a, b);
  }
  
@@ -2904,7 +3046,7 @@ index 33c1d5a..1cc051c 100644
  
      // Copy over all the original curves, splitting them so that a
      // piecewise linear segment never crosses a surface from the other
-@@ -863,6 +1770,11 @@ void SShell::MakeFromBoolean(SShell *a, SShell *b, SSurface::CombineAs type) {
+@@ -863,6 +1835,11 @@ void SShell::MakeFromBoolean(SShell *a, SShell *b, SSurface::CombineAs type) {
      // the surfaces in B (which is all of the intersection curves).
      a->MakeIntersectionCurvesAgainst(b, this);
  
@@ -2916,6 +3058,27 @@ index 33c1d5a..1cc051c 100644
      for(SCurve &sc : curve) {
          SSurface *srfA = sc.GetSurfaceA(a, b),
                   *srfB = sc.GetSurfaceB(a, b);
+@@ -901,10 +1878,20 @@ void SShell::MakeFromBoolean(SShell *a, SShell *b, SSurface::CombineAs type) {
+ // All of the BSP routines that we use to perform and accelerate polygon ops.
+ //-----------------------------------------------------------------------------
+ void SShell::MakeClassifyingBsps(SShell *useCurvesFrom) {
++#if defined(__riscos__)
++    static SParallelGate gate;
++    bool par = gate.Want(surface.n);
++    double started = SParallelGate::Now();
++#pragma omp parallel for schedule(dynamic) if(par)
++#else
+ #pragma omp parallel for
++#endif
+     for(int i = 0; i<surface.n; i++) {
+         surface[i].MakeClassifyingBsp(this, useCurvesFrom);
+     }
++#if defined(__riscos__)
++    gate.Learn(surface.n, started, par);
++#endif
+ }
+ 
+ void SSurface::MakeClassifyingBsp(SShell *shell, SShell *useCurvesFrom) {
 diff --git a/src/srf/ratpoly.cpp b/src/srf/ratpoly.cpp
 index 67f24ec..107c7f8 100644
 --- a/src/srf/ratpoly.cpp
@@ -3309,6 +3472,43 @@ index 1b3b319..7b22d25 100644
          return true;
      }
  
+diff --git a/src/srf/shell.cpp b/src/srf/shell.cpp
+index 1b9e785..46795e4 100644
+--- a/src/srf/shell.cpp
++++ b/src/srf/shell.cpp
+@@ -591,6 +591,24 @@ void SShell::MakeSectionEdgesInto(Vector n, double d, SEdgeList *sel, SBezierLis
+ }
+ 
+ void SShell::TriangulateInto(SMesh *sm) {
++#if defined(__riscos__)
++    // RISC OS port: triangulated in parallel, but joined in the surfaces'
++    // order, so the mesh is the same with any number of threads.
++    std::vector<SMesh> ms(surface.n);
++    static SParallelGate gate;
++    bool par = gate.Want(surface.n);
++    double started = SParallelGate::Now();
++#pragma omp parallel for schedule(dynamic) if(par)
++    for(int i=0; i<surface.n; i++) {
++        ms[i] = {};
++        surface[i].TriangulateInto(this, &ms[i]);
++    }
++    gate.Learn(surface.n, started, par);
++    for(int i=0; i<surface.n; i++) {
++        sm->MakeFromCopyOf(&ms[i]);
++        ms[i].Clear();
++    }
++#else
+ #pragma omp parallel for
+     for(int i=0; i<surface.n; i++) {
+         SSurface *s = &surface[i];
+@@ -600,6 +618,7 @@ void SShell::TriangulateInto(SMesh *sm) {
+         sm->MakeFromCopyOf(&m);
+         m.Clear();
+     }
++#endif
+ }
+ 
+ bool SShell::IsEmpty() const {
 diff --git a/src/srf/surface.cpp b/src/srf/surface.cpp
 index 8a179a1..f58b72f 100644
 --- a/src/srf/surface.cpp
@@ -3528,7 +3728,7 @@ index 8a179a1..f58b72f 100644
  
      el.Clear();
 diff --git a/src/srf/surface.h b/src/srf/surface.h
-index f742e00..78d05d6 100644
+index f742e00..a0e65eb 100644
 --- a/src/srf/surface.h
 +++ b/src/srf/surface.h
 @@ -24,6 +24,13 @@ class SBezierList;
@@ -3545,7 +3745,19 @@ index f742e00..78d05d6 100644
  // Utility data structure, a two-dimensional BSP to accelerate polygon
  // operations.
  class SBspUv {
-@@ -375,6 +382,9 @@ public:
+@@ -333,6 +340,11 @@ public:
+                            List<SCurvePt> *pts);
+     void AddExactIntersectionCurve(SBezier *sb, SSurface *srfB,
+                           SShell *agnstA, SShell *agnstB, SShell *into);
++#if defined(__riscos__)
++    void FinishExactIntersectionCurve(SBezier *sb, SSurface *srfB,
++                          SShell *agnstA, SShell *agnstB, SShell *into,
++                          SCurve *fresh);
++#endif
+ 
+     typedef struct {
+         int     tag;
+@@ -375,6 +387,9 @@ public:
      void GetAxisAlignedBounding(Vector *ptMax, Vector *ptMin) const;
      bool CoincidentWithPlane(Vector n, double d) const;
      bool CoincidentWith(SSurface *ss, bool sameNormal) const;
@@ -3555,7 +3767,7 @@ index f742e00..78d05d6 100644
      bool ContainsPlaneCurve(SCurve *sc) const;
      bool IsExtrusion(SBezier *of, Vector *along) const;
      bool IsCylinder(Vector *axis, Vector *center, double *r,
-@@ -388,6 +398,9 @@ public:
+@@ -388,6 +403,9 @@ public:
         XYZ = 0x00
      };
      void MakeTrimEdgesInto(SEdgeList *sel, MakeAs flags, SCurve *sc, STrimBy *stb);
@@ -3565,7 +3777,7 @@ index f742e00..78d05d6 100644
      void MakeEdgesInto(SShell *shell, SEdgeList *sel, MakeAs flags,
                         SShell *useCurvesFrom=NULL);
  
-@@ -426,6 +439,10 @@ public:
+@@ -426,6 +444,10 @@ public:
      void MakeFromDifferenceOf(SShell *a, SShell *b);
      void MakeFromIntersectionOf(SShell *a, SShell *b);
      void MakeFromBoolean(SShell *a, SShell *b, SSurface::CombineAs type);
@@ -3576,11 +3788,152 @@ index f742e00..78d05d6 100644
      void CopyCurvesSplitAgainst(bool opA, SShell *agnst, SShell *into);
      void CopySurfacesTrimAgainst(SShell *sha, SShell *shb, SShell *into, SSurface::CombineAs type);
      void MakeIntersectionCurvesAgainst(SShell *against, SShell *into);
+@@ -470,6 +492,42 @@ public:
+     void Clear();
+ };
+ 
++#if defined(__riscos__)
++// RISC OS port: the intersection curves of a Boolean are found in parallel
++// (OpenMP, on MWC's worker cores), one surface of the first shell per
++// thread. A curve found while SurfInterDefer is set isn't added to the
++// shell; it is recorded, with its line worked out from scratch, and the
++// records are added afterwards in the order the single-threaded loop would
++// have added them. A curve identical to one already added then follows
++// that one's line, as it always has, so the result doesn't depend on the
++// number of threads.
++struct SDeferredCurve {
++    bool        exact;      // from AddExactIntersectionCurve
++    SBezier     sb;
++    SSurface   *srfB;
++    SCurve      split;      // exact: its line from scratch; else: as added
++};
++extern std::vector<SDeferredCurve> *SurfInterDefer;
++#if defined(_OPENMP)
++#pragma omp threadprivate(SurfInterDefer)
++#endif
++
++// RISC OS port: whether a loop is worth running in parallel. Starting a
++// team on MWC's worker cores costs a few milliseconds each time, and most
++// of the Boolean's loops are over a handful of small surfaces, so a loop
++// runs in parallel only when it's expected to take long enough on one
++// core. Each loop learns how long an item takes from its earlier runs
++// (the first runs on one core). The results are the same either way.
++class SParallelGate {
++public:
++    double perItem = -1;    // seconds an item takes on one core; < 0 unknown
++    bool Want(int n) const;
++    void Learn(int n, double started, bool wasParallel);
++    static double Now();
++    static double minSecs;  // run in parallel when expected to take this long
++};
++#endif
++
+ } // namespace SolveSpace
+ 
+ #endif
 diff --git a/src/srf/surfinter.cpp b/src/srf/surfinter.cpp
-index d990a23..64736cd 100644
+index d990a23..6c4ad01 100644
 --- a/src/srf/surfinter.cpp
 +++ b/src/srf/surfinter.cpp
-@@ -107,8 +107,23 @@ void SSurface::AddExactIntersectionCurve(SBezier *sb, SSurface *srfB,
+@@ -6,13 +6,83 @@
+ // Copyright 2008-2013 Jonathan Westhues.
+ //-----------------------------------------------------------------------------
+ #include "solvespace.h"
++#if defined(_OPENMP)
++#include <omp.h>
++#endif
+ 
+ namespace SolveSpace {
+ 
+ extern int FLAG;
+ 
++#if defined(__riscos__)
++std::vector<SDeferredCurve> *SurfInterDefer = NULL;
++
++// A loop is run in parallel when it's expected to take this long on one
++// core. Starting the worker cores' team costs a few milliseconds; on a Pi 4
++// 5 ms was quicker than 0 or 40 ms, and than core 0 alone.
++double SParallelGate::minSecs = 0.005;
++
++double SParallelGate::Now() {
++#if defined(_OPENMP)
++    return omp_get_wtime();
++#else
++    return 0;
++#endif
++}
++
++bool SParallelGate::Want(int n) const {
++#if defined(_OPENMP)
++    return n > 1 && perItem >= 0 && !omp_in_parallel() && omp_get_max_threads() > 1 &&
++           n * perItem >= minSecs;
++#else
++    return false;
++#endif
++}
++
++void SParallelGate::Learn(int n, double started, bool wasParallel) {
++#if defined(_OPENMP)
++    // Only the main thread learns: inside another loop's team, the gate
++    // would be shared.
++    if(n <= 0 || omp_in_parallel()) return;
++    double t = omp_get_wtime() - started;
++    // In parallel, roughly what it would have taken on one core.
++    if(wasParallel) t *= 0.6 * omp_get_max_threads();
++    double each = t / n;
++    perItem = perItem < 0 ? each : 0.75 * perItem + 0.25 * each;
++#endif
++}
++
+ void SSurface::AddExactIntersectionCurve(SBezier *sb, SSurface *srfB,
+                                          SShell *agnstA, SShell *agnstB, SShell *into)
++{
++    if(SurfInterDefer != NULL) {
++        // Recorded with its line from scratch, for FinishExactIntersectionCurve
++        // to add in order later.
++        SDeferredCurve d = {};
++        d.exact = true;
++        d.sb = *sb;
++        d.srfB = srfB;
++        SCurve sc = {};
++        sc.surfA = h;
++        sc.surfB = srfB->h;
++        sc.exact = *sb;
++        sc.isExact = true;
++        sb->MakePwlInto(&(sc.pts));
++        d.split = sc.MakeCopySplitAgainst(agnstA, agnstB, this, srfB);
++        sc.Clear();
++        SurfInterDefer->push_back(d);
++        return;
++    }
++    FinishExactIntersectionCurve(sb, srfB, agnstA, agnstB, into, NULL);
++}
++
++void SSurface::FinishExactIntersectionCurve(SBezier *sb, SSurface *srfB,
++                                         SShell *agnstA, SShell *agnstB, SShell *into,
++                                         SCurve *fresh)
++#else
++void SSurface::AddExactIntersectionCurve(SBezier *sb, SSurface *srfB,
++                                         SShell *agnstA, SShell *agnstB, SShell *into)
++#endif
+ {
+     SCurve sc = {};
+     // Important to keep the order of (surfA, surfB) consistent; when we later
+@@ -58,6 +128,13 @@ void SSurface::AddExactIntersectionCurve(SBezier *sb, SSurface *srfB,
+         if(backwards) sc.pts.Reverse();
+         split = sc;
+         sc = {};
++#if defined(__riscos__)
++        if(fresh != NULL) fresh->Clear();
++    } else if(fresh != NULL) {
++        // Found in parallel: its line was worked out then, the same way.
++        split = *fresh;
++        *fresh = {};
++#endif
+     } else {
+         sb->MakePwlInto(&(sc.pts));
+         // and split the line where it intersects our existing surfaces
+@@ -107,8 +184,23 @@ void SSurface::AddExactIntersectionCurve(SBezier *sb, SSurface *srfB,
          }
      }
  #endif // 0
@@ -3604,7 +3957,7 @@ index d990a23..64736cd 100644
  
      split.source = SCurve::Source::INTERSECTION;
  #pragma omp critical(into)
-@@ -399,6 +414,27 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+@@ -399,6 +491,27 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
          return;
      }
  
@@ -3632,7 +3985,7 @@ index d990a23..64736cd 100644
      Vector alongt, alongb;
      SBezier oft, ofb;
      bool isExtdt = this->IsExtrusion(&oft, &alongt),
-@@ -668,10 +704,79 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+@@ -668,10 +781,79 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
                  return;
          }
  
@@ -3712,7 +4065,7 @@ index d990a23..64736cd 100644
          int a;
          for(a = 0; a < 2; a++) {
              SShell   *shA  = (a == 0) ? agnstA : agnstB;
-@@ -693,6 +798,43 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+@@ -693,6 +875,43 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
                  // one for cylinders drops them unless asked.
                  srfB->AllPointsIntersecting(se->a, se->b, &lsi,
                      /*asSegment=*/true, /*trimmed=*/true, /*inclTangent=*/true);
@@ -3756,7 +4109,7 @@ index d990a23..64736cd 100644
                  // Find the other surface that this curve trims.
                  hSCurve hsc = { (uint32_t)se->auxA };
                  SCurve *sc = shA->curve.FindById(hsc);
-@@ -711,6 +853,18 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+@@ -711,6 +930,18 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
                      si.p = se->b;
                      lsi.Add(&si);
                  }
@@ -3775,7 +4128,7 @@ index d990a23..64736cd 100644
                  if(lsi.IsEmpty())
                      continue;
  
-@@ -722,6 +876,20 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+@@ -722,6 +953,20 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
                  for(si = lsi.First(); si; si = lsi.NextAfter(si)) {
                      Vector p = si->p;
                      double u, v;
@@ -3796,7 +4149,7 @@ index d990a23..64736cd 100644
                      srfB->ClosestPointTo(p, &u, &v);
                      if(sc->isExact) {
                          srfB->PointOnCurve(&(sc->exact), &u, &v);
-@@ -729,6 +897,31 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+@@ -729,6 +974,31 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
                          srfB->PointOnSurfaces(srfA, other, &u, &v);
                      }
                      p = srfB->PointAt(u, v);
@@ -3828,7 +4181,7 @@ index d990a23..64736cd 100644
                      if(!spl.ContainsPoint(p)) {
                          SPoint sp;
                          sp.p = p;
-@@ -748,6 +941,13 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+@@ -748,6 +1018,13 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
              el.Clear();
          }
  
@@ -3842,7 +4195,7 @@ index d990a23..64736cd 100644
          // Where the surfaces are tangent, a point turns into one place to
          // start for each direction in which a curve leaves it; or into none,
          // if the surfaces only touch there.
-@@ -779,11 +979,44 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+@@ -779,12 +1056,54 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
              mpl[0].tag = 1;
              mpl.RemoveTagged();
  
@@ -3886,9 +4239,19 @@ index d990a23..64736cd 100644
 +            }
 +#endif
              sc.Clear();
++#if defined(__riscos__)
++            if(SurfInterDefer != NULL) {
++                SDeferredCurve d = {};
++                d.exact = false;
++                d.split = split;
++                SurfInterDefer->push_back(d);
++                continue;
++            }
++#endif
  #pragma omp critical(into)
              {
-@@ -795,6 +1028,29 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
+                 into->curve.AddAndAssignId(&split);
+@@ -795,6 +1114,29 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
      }
  }
  

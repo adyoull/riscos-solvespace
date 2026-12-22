@@ -7,7 +7,7 @@ export STL files for a 3D printer's slicer, STEP, DXF, SVG, PDF and more.
 
   https://solvespace.com/        the manual and tutorials
 
-This is test build 8 of a port to the RISC OS desktop. It draws with OpenGL
+This is test build 9 of a port to the RISC OS desktop. It draws with OpenGL
 ES 2 through riscos-mesa: on the GPU where !RISC3D has a driver for it,
 otherwise in software (slower, especially with big models).
 
@@ -101,6 +101,13 @@ the outlines, and with a simpler copy of big meshes. The whole picture is
 drawn again as soon as you stop. To have every frame drawn in full, untick
 "quick drawing while moving, if slow" on the configuration page (the
 property browser's home page, then "configuration").
+
+Other cores (MWC): with MWC loaded, SolveSpace does the bigger loops of
+its solid modelling (cutting and joining solids, and turning them into
+triangles) on the worker cores as well as core 0. Small ones stay on
+core 0, where they are quicker. The result is the same either way.
+Without MWC everything runs on core 0 as before. To keep SolveSpace on
+core 0 with MWC loaded, *Set SolveSpace$MWC 0 before starting it.
 
 SolveSpace on other systems can't read STEP files, FreeCAD's shapes or
 text STL files. With "compatibility mode" ticked on the configuration

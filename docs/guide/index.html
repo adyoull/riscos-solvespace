@@ -54,7 +54,7 @@ pre code { background:none; padding:0; }
 <h1>SolveSpace User Guide</h1>
 <p>Designing parts in 3D on RISC OS</p>
 <p>Start here if you've never used a CAD program before. If you know SolveSpace from another computer, go straight to Chapter 3 and Part IV.</p>
-<span class="badge">SolveSpace 3.3 for RISC OS, test build 8</span>
+<span class="badge">SolveSpace 3.3 for RISC OS, test build 9</span>
 </div>
 </header>
 <main>
@@ -85,7 +85,7 @@ pre code { background:none; padding:0; }
 <p>If you're new to CAD, work through <a href="#part2">Part II</a> with the program open. It takes about ten minutes. The pictures are screenshots of SolveSpace on RISC OS 5 on a Raspberry Pi 4.</p>
 
 <h4>This is a test build</h4>
-<p>SolveSpace 3.3 for RISC OS, test build 8, has been used for simple parts on a Raspberry Pi 4. Everything in Part II has been done on that machine. A few things in this guide have so far only been tried on the developer's test system, not on a real RISC OS computer: moving the view with Adjust, zooming with the wheel, saving by dragging the file icon, opening a file (by dragging it in, or with the Open box), and other languages. New in this build: quicker drawing of big meshes without a graphics driver, text STL files, and a compatibility mode for sharing files with SolveSpace on other computers (<a href="#ch8">Chapter 8</a>). <b>Save your work often.</b></p>
+<p>SolveSpace 3.3 for RISC OS, test build 9, has been used for simple parts on a Raspberry Pi 4. Everything in Part II has been done on that machine. A few things in this guide have so far only been tried on the developer's test system, not on a real RISC OS computer: moving the view with Adjust, zooming with the wheel, saving by dragging the file icon, opening a file (by dragging it in, or with the Open box), and other languages. New in this build: with MWC loaded, SolveSpace does its bigger solid-modelling jobs on the worker cores as well as core 0, with the same results (<code>*Set SolveSpace$MWC 0</code> before starting it keeps it on core 0). Test build 8 brought quicker drawing of big meshes without a graphics driver, text STL files, and a compatibility mode for sharing files with SolveSpace on other computers (<a href="#ch8">Chapter 8</a>). <b>Save your work often.</b></p>
 
 <h4>What we assume you know</h4>
 <p>You should know the three mouse buttons (Select on the left, Menu in the middle, Adjust on the right), and how to drag a file to a Filer window. You don't need to know anything about CAD.</p>
@@ -400,7 +400,7 @@ pre code { background:none; padding:0; }
 <tr><td>Help</td><td>Language, the website and manual, and About</td></tr>
 </table>
 
-<p class="small">SolveSpace is free software (GNU General Public License, version 3 or later) by Jonathan Westhues and its contributors. The RISC OS port is by Andrew Youll; its own files are under the MIT licence. This guide is for SolveSpace 3.3 for RISC OS, test build 8. The screenshots were taken on RISC OS 5 on a Raspberry Pi 4 with RISC3D and V3DRender, except the two in Chapter 8 for test build 8, taken on RISC OS on Linux.</p>
+<p class="small">SolveSpace is free software (GNU General Public License, version 3 or later) by Jonathan Westhues and its contributors. The RISC OS port is by Andrew Youll; its own files are under the MIT licence. This guide is for SolveSpace 3.3 for RISC OS, test build 9. The screenshots were taken on RISC OS 5 on a Raspberry Pi 4 with RISC3D and V3DRender, except the two in Chapter 8, taken on RISC OS on Linux.</p>
 </main>
 </body>
 </html>

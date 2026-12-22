@@ -23,6 +23,9 @@
 // Written for the riscos-crossdev toolchain (UnixLib). MIT licence, as the
 // rest of the RISC OS port's own files; SolveSpace itself is GPL v3 or later.
 //-----------------------------------------------------------------------------
+#if defined(_OPENMP)
+#include <omp.h>
+#endif
 #include "solvespace.h"
 
 #include <algorithm>
@@ -2899,6 +2902,23 @@ std::vector<std::string> InitGui(int argc, char **argv) {
     taskHandle = r.r[1];
     atexit(CloseDownWimp);
 
+#if defined(_OPENMP)
+    // MWC: the Boolean and mesh work runs in parallel through OpenMP, on the
+    // worker cores when MWC is loaded (riscos-crossdev's libgomp asks MWC how
+    // many there are). Without MWC there is one core and the work stays on
+    // this thread, as before. SolveSpace$MWC set to 0 keeps it there anyway.
+    {
+        std::string mwc = ReadVariable("SolveSpace$MWC");
+        if(!mwc.empty() && mwc[0] == '0') omp_set_num_threads(1);
+        // How long (ms) a loop has to be expected to take on one core
+        // before it's run in parallel (see SParallelGate).
+        std::string min = ReadVariable("SolveSpace$MWCMin");
+        if(!min.empty() && atof(min.c_str()) >= 0) SParallelGate::minSecs = atof(min.c_str()) / 1000;
+        fprintf(stderr, "SolveSpace: %d thread%s for geometry\n", omp_get_max_threads(),
+                omp_get_max_threads() == 1 ? "" : "s");
+    }
+#endif
+
     ReadMode();
     InitEgl();
 
@@ -2959,6 +2979,10 @@ void RunGui() {
             size_t bar = spec.find('|');
             std::string file = spec.substr(0, bar);
             spec = UnixPathFromRiscos(file) + (bar == std::string::npos ? "" : spec.substr(bar));
+#if defined(_OPENMP)
+            printf("SolveSpace: %d thread%s for geometry\n", omp_get_max_threads(),
+                   omp_get_max_threads() == 1 ? "" : "s");
+#endif
             int fcResult = FcstdSelfCheck(spec.c_str());
             fflush(stdout);
             fflush(stderr);
